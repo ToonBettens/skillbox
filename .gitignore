@@ -1,0 +1,12 @@
+# test runtime (local)
+test/run/
+test/logs/
+test/site.conf
+# Virtuoso logs
+CDS.log*
+*.cdslck
+# machine-specific environment, Claude notes (local only)
+.envrc
+.direnv/
+CLAUDE.md
+CLAUDE.local.md

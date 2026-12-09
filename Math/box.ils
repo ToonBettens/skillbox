@@ -1,0 +1,652 @@
+Math = list(nil)
+
+;------------------------------------------------------------------
+; Constants
+;------------------------------------------------------------------
+defMathConstants('m)
+Math->PI = m.PI
+Math->E = m.E
+Math->INF = 1e999
+Math->NAN = 0.0 * 1e999
+
+;------------------------------------------------------------------
+; isnumber(x)
+;
+; Check whether x is a numeric variable.
+;
+; Arguments:
+;   x : any - Value.
+;
+; Returns:
+;   bool : t if x is a number, nil otherwise.
+;------------------------------------------------------------------
+Math->isnumber = lambda((x)
+  numberp(x)
+)
+
+;------------------------------------------------------------------
+; isint(x)
+;
+; Check whether x is an integer.
+;
+; Arguments:
+;   x : any - Value.
+;
+; Returns:
+;   bool : t if x is an integer, nil otherwise.
+;------------------------------------------------------------------
+Math->isint = lambda((x)
+  fixp(x)
+)
+
+;------------------------------------------------------------------
+; isfloat(x)
+;
+; Check whether x is a floating point number.
+;
+; Arguments:
+;   x : any - Value.
+;
+; Returns:
+;   bool : t if x is a float, nil otherwise.
+;------------------------------------------------------------------
+Math->isfloat = lambda((x)
+  floatp(x)
+)
+
+;------------------------------------------------------------------
+; isnan(x)
+;
+; Check whether x is NaN.
+;
+; Arguments:
+;   x : number - Value.
+;
+; Returns:
+;   bool : t if NaN, nil otherwise.
+;------------------------------------------------------------------
+Math->isnan = lambda((x)
+  Math->isfloat(x) && isNaN(x)
+)
+
+;------------------------------------------------------------------
+; isinf(x)
+;
+; Check whether x is infinite.
+;
+; Arguments:
+;   x : number - Value.
+;
+; Returns:
+;   bool : t if infinite, nil otherwise.
+;------------------------------------------------------------------
+Math->isinf = lambda((x)
+  Math->isfloat(x) && isInfinity(x)
+)
+
+;------------------------------------------------------------------
+; isfinite(x)
+;
+; Check whether x is finite (not NaN, not infinity).
+;
+; Arguments:
+;   x : number - Value.
+;
+; Returns:
+;   bool : t if finite, nil otherwise.
+;------------------------------------------------------------------
+Math->isfinite = lambda((x)
+  (Math->isnumber(x)) && !Math->isnan(x) && !Math->isinf(x)
+)
+
+;------------------------------------------------------------------
+; iseven(n)
+;
+; Check whether n is even.
+;
+; Arguments:
+;   n : int - Integer.
+;
+; Returns:
+;   bool : t if even, nil otherwise.
+;------------------------------------------------------------------
+Math->iseven = lambda((n)
+  evenp(n)
+)
+
+;------------------------------------------------------------------
+; isodd(n)
+;
+; Check whether n is odd.
+;
+; Arguments:
+;   n : int - Integer.
+;
+; Returns:
+;   bool : t if odd, nil otherwise.
+;------------------------------------------------------------------
+Math->isodd = lambda((n)
+  oddp(n)
+)
+
+;------------------------------------------------------------------
+; isclose(a b @optional rel_tol abs_tol)
+;
+; Check whether two numbers are close.
+;
+; Arguments:
+;   a       : number - First value.
+;   b       : number - Second value.
+;   rel_tol : number - Relative tolerance (>= 0). Default 1e-9.
+;   abs_tol : number - Absolute tolerance (>= 0). Default 0.0.
+;
+; Returns:
+;   bool : t if close, nil otherwise.
+;------------------------------------------------------------------
+Math->isclose = lambda((a b @key (rel_tol 1e-9) (abs_tol 0.0))
+  let((diff limit)
+    unless(rel_tol >= 0 error("isclose: rel_tol must be >= 0, got %L" rel_tol))
+    unless(abs_tol >= 0 error("isclose: abs_tol must be >= 0, got %L" abs_tol))
+    diff = abs(a - b)
+    limit = max(rel_tol * max(abs(a) abs(b)) abs_tol)
+    diff <= limit
+  )
+)
+
+;------------------------------------------------------------------
+; int(x)
+;
+; Convert x to integer.
+;
+; Arguments:
+;   x : any - Value.
+;
+; Returns:
+;   int : Integer.
+;------------------------------------------------------------------
+Math->int = lambda((x)
+  if(stringp(x) then
+    atoi(x)
+  else
+    fix(x)
+  )
+)
+
+;------------------------------------------------------------------
+; float(x)
+;
+; Convert x to float.
+;
+; Arguments:
+;   x : any - Value.
+;
+; Returns:
+;   float : Float value.
+;------------------------------------------------------------------
+Math->float = lambda((x)
+  if(stringp(x) then
+    atof(x)
+  else
+    float(x)
+  )
+)
+
+;------------------------------------------------------------------
+; round(x)
+;
+; Round to nearest integer.
+;
+; Arguments:
+;   x : number - Value.
+;
+; Returns:
+;   int : Rounded value.
+;------------------------------------------------------------------
+Math->round = lambda((x)
+  round(x)
+)
+
+;------------------------------------------------------------------
+; floor(x)
+;
+; Round down to integer.
+;
+; Arguments:
+;   x : number - Value.
+;
+; Returns:
+;   int : Floored value.
+;------------------------------------------------------------------
+Math->floor = lambda((x)
+  floor(x)
+)
+
+;------------------------------------------------------------------
+; ceil(x)
+;
+; Round up to integer.
+;
+; Arguments:
+;   x : number - Value.
+;
+; Returns:
+;   int : Ceiled value.
+;------------------------------------------------------------------
+Math->ceil = lambda((x)
+  ceiling(x)
+)
+
+;------------------------------------------------------------------
+; truncate(x)
+;
+; Truncate towards zero.
+;
+; Arguments:
+;   x : number - Value.
+;
+; Returns:
+;   int : Truncated value.
+;------------------------------------------------------------------
+Math->truncate = lambda((x)
+  truncate(x)
+)
+
+;------------------------------------------------------------------
+; clamp(x lo hi)
+;
+; Clamp x to the range [lo, hi].
+;
+; Arguments:
+;   x  : number - Value.
+;   lo : number - Lower bound.
+;   hi : number - Upper bound.
+;
+; Returns:
+;   number : Clamped value.
+;------------------------------------------------------------------
+Math->clamp = lambda((x lo hi)
+  unless(lo <= hi error("clamp: lo must be <= hi (lo=%L, hi=%L)" lo hi))
+  if(x < lo then lo else if(x > hi then hi else x))
+)
+
+;------------------------------------------------------------------
+; abs(x)
+;
+; Compute absolute value of x.
+;
+; Arguments:
+;   x : number - Value.
+;
+; Returns:
+;   int : |x|
+;------------------------------------------------------------------
+Math->abs = lambda((x)
+  abs(x)
+)
+
+;------------------------------------------------------------------
+; sum(xs)
+;
+; Sum a list of numbers.
+;
+; Arguments:
+;   xs : list(number) - Values.
+;
+; Returns:
+;   number : Sum.
+;------------------------------------------------------------------
+Math->sum = lambda((xs)
+  let((acc)
+    unless(xs error("sum: xs must be non-empty"))
+    acc = 0
+    foreach(x xs
+      acc = acc + x
+    )
+    acc
+  )
+)
+
+;------------------------------------------------------------------
+; prod(xs)
+;
+; Multiply a list of numbers.
+;
+; Arguments:
+;   xs : list(number) - Values.
+;
+; Returns:
+;   number : Product.
+;------------------------------------------------------------------
+Math->prod = lambda((xs)
+  let((acc)
+    unless(xs error("prod: xs must be non-empty"))
+    acc = 1
+    foreach(x xs
+      acc = acc * x
+    )
+    acc
+  )
+)
+
+;------------------------------------------------------------------
+; div(a b)
+;
+; Floating point division.
+;
+; Arguments:
+;   a : number - Dividend.
+;   b : number - Divisor (non-zero).
+;
+; Returns:
+;   float : a / b
+;------------------------------------------------------------------
+Math->div = lambda((a b)
+  unless(b != 0 error("div: division by zero"))
+  Math->float(a) / b
+)
+
+;------------------------------------------------------------------
+; quotient(a b)
+;
+; Integer division.
+;
+; Arguments:
+;   a : int - Dividend.
+;   b : int - Divisor (non-zero).
+;
+; Returns:
+;   int : quotient(a,b)
+;------------------------------------------------------------------
+Math->quotient = lambda((a b)
+  unless(integerp(a) && integerp(b)
+    error("quotient: arguments must be integers, got %L and %L" a b)
+  )
+  unless(b != 0 error("quotient: division by zero"))
+  quotient(a b)
+)
+
+;------------------------------------------------------------------
+; mod(a b)
+;
+; Compute the remainder in integer division.
+;
+; Arguments:
+;   a : int - Dividend.
+;   b : int - Divisor (must be > 0).
+;
+; Returns:
+;   int : a mod b
+;------------------------------------------------------------------
+Math->mod = lambda((a b)
+  unless(integerp(a) && integerp(b)
+    error("mod: arguments must be integers, got %L and %L" a b)
+  )
+  unless(b > 0 error("mod: modulus must be > 0, got %L" b))
+  modulo(a b)
+)
+
+;------------------------------------------------------------------
+; pow(x y)
+;
+; Power function.
+;
+; Arguments:
+;   x : number - Base.
+;   y : number - Exponent.
+;
+; Returns:
+;   number : x ** y
+;------------------------------------------------------------------
+Math->pow = lambda((x y)
+  expt(x y)
+)
+
+;------------------------------------------------------------------
+; exp(x)
+;
+; Exponential function e**x.
+;
+; Arguments:
+;   x : number - Value.
+;
+; Returns:
+;   number : exp(x)
+;------------------------------------------------------------------
+Math->exp = lambda((x)
+  exp(x)
+)
+
+;------------------------------------------------------------------
+; log(x @optional base)
+;
+; Logarithm.
+;
+; Arguments:
+;   x    : number - Value.
+;   base : number - Optional base. If nil, natural log is used.
+;
+; Returns:
+;   number : ln(x) or log_{base}(x).
+;------------------------------------------------------------------
+Math->log = lambda((x @optional base)
+  if(base then
+    Math->div(log(x) log(base))
+  else
+    log(x)
+  )
+)
+
+;------------------------------------------------------------------
+; factorial(n)
+;
+; Compute n! for n >= 0.
+;
+; Arguments:
+;   n : int - Integer (>= 0).
+;
+; Returns:
+;   int : Factorial.
+;------------------------------------------------------------------
+Math->factorial = lambda((n)
+  let((acc k)
+    unless(integerp(n) && n >= 0
+      error("factorial: n must be an integer >= 0, got %L" n)
+    )
+    acc = 1
+    k = 2
+    while(k <= n
+      acc = acc * k
+      k = k + 1
+    )
+    acc
+  )
+)
+
+;------------------------------------------------------------------
+; min(xs)
+;
+; Get the smallest value in a list.
+;
+; Arguments:
+;   xs : list(number) - Values (must be non-empty).
+;
+; Returns:
+;   number : Minimum.
+;------------------------------------------------------------------
+Math->min = lambda((xs)
+  unless(xs error("min: xs must be non-empty"))
+  apply('min xs)
+)
+
+;------------------------------------------------------------------
+; max(xs)
+;
+; Get the largest value in a list.
+;
+; Arguments:
+;   xs : list(number) - Values (must be non-empty).
+;
+; Returns:
+;   number : Maximum.
+;------------------------------------------------------------------
+Math->max = lambda((xs)
+  unless(xs error("max: xs must be non-empty"))
+  apply('max xs)
+)
+
+;------------------------------------------------------------------
+; gcd(a b)
+;
+; Compute the greatest common divisor of two integers.
+;
+; Arguments:
+;   a : int - Integer.
+;   b : int - Integer.
+;
+; Returns:
+;   int : Greatest common divisor (>= 0).
+;------------------------------------------------------------------
+Math->gcd = lambda((a b)
+  let((r)
+    unless(integerp(a) && integerp(b)
+      error("gcd: arguments must be integers, got %L and %L" a b)
+    )
+    a = abs(a)
+    b = abs(b)
+    while(b != 0
+      r = modulo(a b)
+      a = b
+      b = r
+    )
+    a
+  )
+)
+
+;------------------------------------------------------------------
+; lcm(a b)
+;
+; Compute the least common multiple of two integers.
+;
+; Arguments:
+;   a : int - Integer.
+;   b : int - Integer.
+;
+; Returns:
+;   int : Least common multiple (>= 0).
+;------------------------------------------------------------------
+Math->lcm = lambda((a b)
+  unless(integerp(a) && integerp(b)
+    error("lcm: arguments must be integers, got %L and %L" a b)
+  )
+  if(a == 0 || b == 0 then
+    0
+  else
+    Math->quotient(abs(a * b) Math->gcd(a b))
+  )
+)
+
+;------------------------------------------------------------------
+; mean(xs)
+;
+; Compute arithmetic mean of a list of numbers.
+;
+; Arguments:
+;   xs : list(number) - Values.
+;
+; Returns:
+;   number : Mean.
+;------------------------------------------------------------------
+Math->mean = lambda((xs)
+  unless(xs error("mean: xs must be non-empty"))
+  Math->div(Math->sum(xs) length(xs))
+)
+
+;------------------------------------------------------------------
+; median(xs)
+;
+; Compute median of a list of numbers.
+;
+; Arguments:
+;   xs : list(number) - Values.
+;
+; Returns:
+;   number : Median.
+;------------------------------------------------------------------
+Math->median = lambda((xs)
+  let((ys n mid)
+    unless(xs error("median: xs must be non-empty"))
+    ys = sort(copy(xs) 'lessp)
+    n = length(ys)
+    mid = quotient(n 2)
+    if(modulo(n 2) == 1 then
+      nth(mid ys)
+    else
+      (nth(mid - 1 ys) + nth(mid ys)) / 2.0
+    )
+  )
+)
+
+;------------------------------------------------------------------
+; perm(n k)
+;
+; Number of k-permutations of n (P(n,k)).
+;
+; Arguments:
+;   n : int - Integer (>= 0).
+;   k : int - Integer (>= 0).
+;
+; Returns:
+;   int : n! / (n-k)!
+;------------------------------------------------------------------
+Math->perm = lambda((n k)
+  let((acc idx)
+    unless(integerp(n) && integerp(k) && n >= 0 && k >= 0
+      error("perm: n and k must be integers >= 0, got %L and %L" n k)
+    )
+    if(k > n then
+      0
+    else
+      acc = 1
+      idx = 0
+      while(idx < k
+        acc = acc * (n - idx)
+        idx = idx + 1
+      )
+      acc
+    )
+  )
+)
+
+;------------------------------------------------------------------
+; comb(n k)
+;
+; Number of k-combinations of n (C(n,k)).
+;
+; Arguments:
+;   n : int - Integer (>= 0).
+;   k : int - Integer (>= 0).
+;
+; Returns:
+;   int : n! / (k! * (n-k)!)
+;------------------------------------------------------------------
+Math->comb = lambda((n k)
+  let((kk acc j)
+    unless(integerp(n) && integerp(k) && n >= 0 && k >= 0
+      error("comb: n and k must be integers >= 0, got %L and %L" n k)
+    )
+    if(k > n then
+      0
+    else
+      kk = if(k > (n - k) then (n - k) else k)
+      acc = 1
+      j = 1
+      while(j <= kk
+        acc = (acc * (n - kk + j)) / j
+        j = j + 1
+      )
+      acc
+    )
+  )
+)
+
+boxRegister("Math" Math)

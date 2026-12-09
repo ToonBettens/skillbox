@@ -1,0 +1,689 @@
+List = boxImport("List")
+
+Sg = list(nil)
+
+;------------------------------------------------------------------
+; SnapGrid (Sg)
+;
+; A "snapGrid" in this box is a global snapPatternDef.
+; SnapGrids belong to a technology (techFile). They can be:
+;   - defined persistently in the techfile, or
+;   - created through the SKILL API (session lifetime only).
+;
+; Each snapGrid (snapPatternDef) at least:
+;   - has a unique name (within the techFile)
+;   - is associated with a unique LPP (layer-purpose pair)
+;   - has a direction ("horizontal" or "vertical"), a step and snappingLayers.
+;------------------------------------------------------------------
+
+;%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+; TECHFILE-LEVEL FUNCTIONS
+;%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+;------------------------------------------------------------------
+; get(tf name)
+;
+; Get a snapGrid by name.
+;
+; Arguments:
+;   tf   : techFile - Technology file.
+;   name : string   - SnapGrid name.
+;
+; Returns:
+;   snapGrid, or nil if not found.
+;------------------------------------------------------------------
+Sg->get = lambda((tf name)
+  techFindSnapPatternDefByName(tf name)
+)
+
+;------------------------------------------------------------------
+; listGrids(tf [?dir nil])
+;
+; Get all snapGrids in a tech file.
+;
+; Arguments:
+;   tf  : techFile   - Technology file.
+;   dir : string|nil - "horizontal" or "vertical" or nil, in which case it returns the union.
+;
+; Returns:
+;   list(string) : Names of all defined snapGrids.
+;------------------------------------------------------------------
+Sg->listGrids = lambda((tf @key (dir nil))
+  if(dir then
+    List->filter(tf~>snapPatternDefs lambda((x) x->type == "global" && x->direction == dir))~>name
+  else
+    List->filter(tf~>snapPatternDefs lambda((x) x->type == "global"))~>name
+  )
+)
+
+;------------------------------------------------------------------
+; create(tf name lpp dir step snapLayers [?offset 0] [?trackWidth 0] [?trackGroups nil] [?packet nil] [?attrs nil])
+;
+; Create a snapGrid, also ensuring the referenced layer/purpose/LP exist.
+;
+; Arguments:
+;   tf         : techFile   - Technology file.
+;   name       : string     - SnapGrid name.
+;   lpp        : lpp        - Layer-purpose pair: (layer purpose).
+;   dir        : string     - "horizontal" or "vertical"
+;   step       : number     - Grid step.
+;   snapLayers : list(any)  - snappingLayers definition (see techCreateSnapPatternDef).
+;   offset      : number     - Optional, default 0.
+;   trackWidth  : number     - Optional, default 0.
+;   trackGroups : list|nil   - Optional track groups (see techCreateSnapPatternDef).
+;   packet     : string|nil - Optional LP display-packet name.
+;   attrs      : list|nil   - Optional LP attrs.
+;
+; Returns:
+;   snapGrid
+;------------------------------------------------------------------
+Sg->create = lambda((tf name lpp dir step snapLayers @key (offset 0) (trackWidth 0) (trackGroups nil) (packet nil) (attrs nil))
+  let((layer purpose purposeDef lpObj)
+    unless(listp(lpp) && List->length(lpp) == 2
+      error("create: lpp is not a valid layer-purpose pair: %L" lpp)
+    )
+    unless(dir == "horizontal" || dir == "vertical"
+      error("create: dir must be \"horizontal\" or \"vertical\", got %L" dir)
+    )
+
+    layer = List->head(lpp)
+    purpose = List->last(lpp)
+
+    unless(List->contains(tf~>layers~>name layer)
+      ; 195-255 are reserved layer numbers: allocate from 256 up
+      techCreateLayer(tf max(256 apply('max cons(0 tf~>layers~>number))+1) layer)
+    )
+
+    unless(List->contains(tf~>purposeDefs~>name purpose)
+      ; 129-255 are reserved purpose numbers: allocate from 256 up
+      purposeDef = techCreatePurposeDef(tf max(256 apply('max cons(0 tf~>purposeDefs~>number))+1) purpose)
+      purposeDef->parent = techFindPurposeDef(tf "annotation")
+    )
+
+    lpObj = techGetLP(tf lpp) || techCreateLP(tf lpp layer)
+
+    if(attrs then
+      techSetLPAttr(lpObj attrs)
+    else
+      techSetLPAttr(lpObj list(tf~>maxPriority nil nil nil nil nil))
+    )
+
+    when(packet
+      techSetLPPacketName(lpObj packet)
+    )
+
+    if(trackGroups then
+      techCreateSnapPatternDef(tf name lpp dir step snapLayers "global" offset trackWidth trackGroups)
+    else
+      techCreateSnapPatternDef(tf name lpp dir step snapLayers "global" offset trackWidth)
+    )
+  )
+)
+
+;------------------------------------------------------------------
+; delete(tf name)
+;
+; Delete a snapGrid.
+;
+; Arguments:
+;   tf   : techFile - Technology file.
+;   name : string   - SnapGrid name.
+;
+; Returns:
+;   t if successful, nil if not found.
+;------------------------------------------------------------------
+Sg->delete = lambda((tf name)
+  let((obj)
+    obj = Sg->get(tf name)
+    when(obj
+      techDeleteSnapPatternDef(obj)
+    )
+  )
+)
+
+;%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+; EDITOR/UI-LEVEL FUNCTIONS
+;%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+procedure(_ptePath(name)
+  sprintf(nil "Grids;Snap Patterns;Global Grids;%s" name)
+)
+
+; The window whose palette belongs to cv: the current window if it edits cv,
+; else the first window showing cv; nil if cv is not displayed.
+procedure(_cvWindow(cv)
+  let((cur)
+    cur = hiGetCurrentWindow()
+    if(cur && car(errset(geGetEditCellView(cur))) == cv
+      cur
+      geGetCellViewWindow(cv)
+    )
+  )
+)
+
+; Show/hide one grid in the palette of win, only if its state differs.
+; pteSetVisible returns t even for a path that is not in the tree, so the
+; result is read back. Returns t if the grid ends up in the wanted state.
+procedure(_setGridVisible(win name state)
+  let((path)
+    path = _ptePath(name)
+    unless(null(pteIsVisible(path "Grids" win)) == null(state)
+      pteSetVisible(path state "Grids" win)
+    )
+    null(pteIsVisible(path "Grids" win)) == null(state)
+  )
+)
+
+procedure(_getCst(cv dir)
+  if(Sg->_cstResolver
+    Sg->_cstResolver(cv dir)
+    Sg->defaultCstResolver(cv dir)
+  )
+)
+
+procedure(_findCst(cv defName)
+  car(List->filter(List->concat(cv~>constraintGroups~>objects)
+                   lambda((x) x->defName == defName)))
+)
+
+;------------------------------------------------------------------
+; defaultCstResolver(cv dir)
+;
+; Find the snapGridHorizontal/snapGridVertical constraint of a cellView.
+; Used when no resolver is registered (see registerCstResolver).
+; If the constraint does not exist yet:
+;   1. Toggle one grid of each direction in the Track Pattern assistant,
+;      which makes Virtuoso create the constraints (needs a window).
+;   2. Otherwise create it directly in the cellView's first constraint
+;      group (or a new "default" one), with the empty value " ".
+;
+; Arguments:
+;   cv  : cellView - CellView.
+;   dir : string   - "horizontal" or "vertical".
+;
+; Returns:
+;   constraint, or nil if it could not be found or created.
+;------------------------------------------------------------------
+Sg->defaultCstResolver = lambda((cv dir)
+  let((defName cst win sess tf cg g)
+    defName = if(dir == "horizontal" "snapGridHorizontal" "snapGridVertical")
+    cst = _findCst(cv defName)
+    win = geGetCellViewWindow(cv)
+    when(!cst && win
+      tf = techGetTechFile(cv)
+      sess = hiGetSessionWindow(win)
+      errset(
+        progn(
+          deToggleAssistantVisibility("Track Pattern" sess)
+          hiMapWindow(deFindAssistant("Track Pattern" sess))
+          tpaSetShowAll(t win)
+          foreach(d list("vertical" "horizontal")
+            when(g = List->head(Sg->listGrids(tf ?dir d))
+              tpaToggleDef(g t)
+              tpaToggleDef(g nil)
+            )
+          )
+          deToggleAssistantVisibility("Track Pattern" sess)
+        )
+      )
+      cst = _findCst(cv defName)
+    )
+    unless(cst
+      cg = car(cv~>constraintGroups) || cstCreateConstraintGroupIn(cv "default")
+      cst = car(errset(cstCreateConstraint(cg defName nil list(" "))))
+    )
+    cst
+  )
+)
+
+
+;------------------------------------------------------------------
+; registerCstResolver(fn)
+;
+; Register a resolver for the snapGridHorizontal and snapGridVertical constraint objects.
+;
+; Resolver contract:
+;   fn(cv dir) -> constraintObject
+; where:
+;   - cv is a cellView
+;   - dir is "horizontal" or "vertical"
+;
+; Arguments:
+;   fn : function
+;
+; Returns:
+;   t
+;------------------------------------------------------------------
+Sg->registerCstResolver = lambda((fn)
+  unless(procedurep(fn)
+    error("registerCstResolver: resolver must be a function")
+  )
+  Sg->_cstResolver = fn
+  t
+)
+
+;------------------------------------------------------------------
+; isActive(cv name)
+;
+; Check if a snapGrid is active in either horizontal or vertical constraints.
+;
+; Arguments:
+;   cv   : cellView - CellView.
+;   name : string   - SnapGrid name.
+;
+; Returns:
+;   bool
+;------------------------------------------------------------------
+Sg->isActive = lambda((cv name)
+  List->contains(_getCst(cv "horizontal")->value name) ||
+  List->contains(_getCst(cv "vertical")->value name)
+)
+
+;------------------------------------------------------------------
+; setActive(cv name state)
+;
+; Activate/deactivate a snapGrid.
+;
+; Arguments:
+;   cv    : cellView - CellView.
+;   name  : string   - SnapGrid name.
+;   state : bool     - t to activate, nil to deactivate.
+;
+; Returns:
+;   t if grid exists and was processed, nil if grid not found.
+;------------------------------------------------------------------
+Sg->setActive = lambda((cv name state)
+  let((tf grid cst placeholder updated)
+    tf = techGetTechFile(cv)
+    grid = Sg->get(tf name)
+    when(grid
+      cst = _getCst(cv grid->direction)
+      placeholder = " "
+      if(state then
+        if(cst->value == list(placeholder) then
+          cst->value = list(name)
+        else
+          unless(List->contains(cst->value name)
+            cst->value = List->prepend(cst->value name)
+          )
+        )
+      else
+        updated = List->remove(cst->value name)
+        cst->value = if(List->length(updated) == 0 then
+          list(placeholder)
+        else
+          updated
+        )
+      )
+      t
+    )
+  )
+)
+
+;------------------------------------------------------------------
+; isVisible(cv name)
+;
+; Check whether a snapGrid is visible in the PTE "Grids" tree of the
+; window showing cv.
+;
+; Arguments:
+;   cv   : cellView - CellView.
+;   name : string   - SnapGrid name.
+;
+; Returns:
+;   bool (nil if cv is not displayed)
+;------------------------------------------------------------------
+Sg->isVisible = lambda((cv name)
+  let((win)
+    win = _cvWindow(cv)
+    when(win
+      pteIsVisible(_ptePath(name) "Grids" win)
+    )
+  )
+)
+
+;------------------------------------------------------------------
+; setVisible(cv name state)
+;
+; Show/hide a snapGrid in the palette of the window showing cv.
+; A grid is only in the palette's Grids tree once it has been active and
+; Virtuoso has processed that (after the event loop ran): before that,
+; showing it fails (returns nil). Virtuoso also rebuilds the tree when the
+; active grids change, which can reset visibility: see applyMode.
+;
+; Arguments:
+;   cv    : cellView - CellView.
+;   name  : string   - SnapGrid name.
+;   state : bool     - t to show, nil to hide.
+;
+; Returns:
+;   t if the grid is now in the wanted state, nil if not (unknown grid,
+;   not in the palette tree, or cv not displayed).
+;------------------------------------------------------------------
+Sg->setVisible = lambda((cv name state)
+  let((win)
+    win = _cvWindow(cv)
+    when(win && List->contains(Sg->listGrids(techGetTechFile(cv)) name)
+      prog1(
+        _setGridVisible(win name state)
+        hiRedraw(win)
+      )
+    )
+  )
+)
+
+;%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+; SnapGridModes!
+;%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+_modeRegistry = makeTable('modeRegistry nil)
+_currentModes = makeTable('snapGridCurrentModes nil)  ; cellView -> mode name
+
+;------------------------------------------------------------------
+; getMode(name)
+;
+; Get a mode object.
+;
+; Arguments:
+;   name  : string - Mode name.
+;
+; Returns:
+;   Mode object or nil.
+;------------------------------------------------------------------
+Sg->getMode = lambda((name)
+  _modeRegistry[name]
+)
+
+;------------------------------------------------------------------
+; listModes()
+;
+; Get a list of all defined mode names.
+;
+; Returns:
+;   list(string) : Mode names (sorted alphabetically).
+;------------------------------------------------------------------
+Sg->listModes = lambda(()
+  let((names)
+    names = nil
+    foreach(n _modeRegistry
+      names = List->prepend(names n)
+    )
+    sort(names 'alphalessp)
+  )
+)
+
+;------------------------------------------------------------------
+; createMode(name active visible [?replace nil])
+;
+; Create a mode object (DPL) holding mode name, active grids and visible grids.
+;
+; Arguments:
+;   name     : string       - Mode name.
+;   active   : list(string) - List of SnapGrid names to activate.
+;   visible  : list(string) - List of SnapGrid names to show.
+;   replace  : bool         - If t, overwrite an existing mode with same name.
+;
+; Returns:
+;   Mode object.
+;------------------------------------------------------------------
+Sg->createMode = lambda((name active visible @key (replace nil))
+  let((mode)
+    when(_modeRegistry[name] && !replace
+      error("createMode: mode %s already exists (use ?replace t)" name)
+    )
+    mode = list(nil)
+    mode->name = name
+    mode->active = active
+    mode->visible = visible
+    _modeRegistry[name] = mode
+    mode
+  )
+)
+
+;------------------------------------------------------------------
+; deleteMode(name)
+;
+; Delete a mode from the registry.
+;
+; Arguments:
+;   name : string - Mode name.
+;
+; Returns:
+;   t, or nil if it did not exist.
+;------------------------------------------------------------------
+Sg->deleteMode = lambda((name)
+  remove(name _modeRegistry)
+)
+
+;------------------------------------------------------------------
+; addGridToMode(modeName gridName [?visible nil])
+;
+; Add a snapGrid to a mode.
+;
+; Arguments:
+;   modeName : string - Mode name.
+;   gridName : string - SnapGrid name.
+;   visible  : bool   - If t, mark this grid as visible in the mode.
+;
+; Returns:
+;   t
+;------------------------------------------------------------------
+Sg->addGridToMode = lambda((modeName gridName @key (visible nil))
+  let((mode)
+    mode = _modeRegistry[modeName]
+    when(!mode error("addGridToMode: mode %s does not exist (call createMode first)" modeName))
+    when(!List->contains(mode->active gridName)
+      mode->active = List->prepend(mode->active gridName)
+    )
+    when(visible && !List->contains(mode->visible gridName)
+      mode->visible = List->prepend(mode->visible gridName)
+    )
+    t
+  )
+)
+
+;------------------------------------------------------------------
+; removeGridFromMode(modeName gridName)
+;
+; Remove a snapGrid from a mode.
+;
+; Arguments:
+;   modeName : string - Mode name.
+;   gridName : string - SnapGrid name.
+;
+; Returns:
+;   t
+;------------------------------------------------------------------
+Sg->removeGridFromMode = lambda((modeName gridName)
+  let((mode)
+    mode = _modeRegistry[modeName]
+    when(!mode error("removeGridFromMode: mode %s does not exist (call createMode first)" modeName))
+    mode->active = List->filter(mode->active lambda((g) g != gridName))
+    mode->visible = List->filter(mode->visible lambda((g) g != gridName))
+    t
+  )
+)
+
+;------------------------------------------------------------------
+; applyMode(cv modeName)
+;
+; Apply a mode to a cellView:
+;   - activate exactly mode->active (in that order): one write per
+;     direction, only if the constraint value changes
+;   - then (deferred, see below) show mode->visible grids and hide the
+;     others, in the window showing cv
+; Grids of the mode that are not in the techFile are skipped with a warning.
+;
+; Visibility is set from a timer (0.1 s): Virtuoso rebuilds the palette's
+; Grids tree once the event loop has processed the new active grids, and
+; that rebuild overwrites visibility set before it (checked in IC25.1:
+; leSetSnapPatternVisible and pteSetVisible both lose). If the cellView,
+; its window or the mode is gone when the timer fires, nothing happens.
+;
+; Arguments:
+;   cv         : cellView - CellView.
+;   modeName   : string   - Mode name.
+;
+; Returns:
+;   t
+;------------------------------------------------------------------
+Sg->applyMode = lambda((cv modeName)
+  let((tf mode grids missing win)
+    unless(cv && dbIsId(cv) && cv~>objType == "cellView"
+      error("applyMode: no cellView (is a layout window open?): %L" cv)
+    )
+    mode = _modeRegistry[modeName]
+    unless(mode error("applyMode: mode %s does not exist" modeName))
+    tf = techGetTechFile(cv)
+
+    grids = Sg->listGrids(tf)
+    missing = List->filter(mode->active lambda((g) !List->contains(grids g)))
+    when(missing
+      warn("applyMode: mode %s: grids not in the techfile, skipped: %L\n" modeName missing)
+    )
+    foreach(dir list("horizontal" "vertical")
+      _setActiveGrids(cv dir List->filter(mode->active
+                                          let((dirGrids)
+                                            dirGrids = Sg->listGrids(tf ?dir dir)
+                                            lambda((g) List->contains(dirGrids g)))))
+    )
+    _currentModes[cv] = modeName
+
+    win = _cvWindow(cv)
+    when(win
+      hiRedraw(win)
+      hiRegTimer(sprintf(nil "_deferredApplyMode(%L %L %L %L %d)"
+                         cv~>libName cv~>cellName cv~>viewName modeName win~>windowNum)
+                 1)
+    )
+    t
+  )
+)
+
+; Set the active grids of one direction: names, or the placeholder " "
+; when empty. Writes the constraint only if its value changes.
+procedure(_setActiveGrids(cv dir names)
+  let((cst value)
+    cst = _getCst(cv dir)
+    unless(cst error("applyMode: no snapGrid constraint for %s in %L" dir cv~>cellName))
+    value = or(names list(" "))
+    unless(cst->value == value
+      cst->value = value
+    )
+    t
+  )
+)
+
+;------------------------------------------------------------------
+; currentMode(cv)
+;
+; The mode last applied to a cellView with applyMode, in this session.
+; Kept in memory (not on the cellView), so the cellView is not modified.
+;
+; Arguments:
+;   cv : cellView - CellView.
+;
+; Returns:
+;   string (mode name), or nil if no mode was applied yet.
+;------------------------------------------------------------------
+Sg->currentMode = lambda((cv)
+  _currentModes[cv]
+)
+
+;------------------------------------------------------------------
+; setCycle(modeNames)
+;
+; Set the order used by nextMode/cycleMode. Default (nil): listModes().
+;
+; Arguments:
+;   modeNames : list(string)|nil - Mode names in cycle order.
+;
+; Returns:
+;   t
+;------------------------------------------------------------------
+Sg->setCycle = lambda((modeNames)
+  Sg->_cycle = modeNames
+  t
+)
+
+;------------------------------------------------------------------
+; nextMode(modeName)
+;
+; The mode after modeName in the cycle (see setCycle), wrapping around.
+; An unknown or nil modeName gives the first mode of the cycle.
+;
+; Arguments:
+;   modeName : string|nil - Current mode.
+;
+; Returns:
+;   string, or nil if the cycle is empty.
+;------------------------------------------------------------------
+Sg->nextMode = lambda((modeName)
+  let((cycle rest)
+    cycle = List->filter(or(Sg->_cycle Sg->listModes()) lambda((m) _modeRegistry[m]))
+    rest = member(modeName cycle)
+    if(rest && cdr(rest) then cadr(rest) else car(cycle))
+  )
+)
+
+;------------------------------------------------------------------
+; cycleMode(cv)
+;
+; Apply the next mode of the cycle to a cellView (see nextMode).
+;
+; Arguments:
+;   cv : cellView - CellView.
+;
+; Returns:
+;   string (the applied mode), or nil if there are no modes.
+;------------------------------------------------------------------
+Sg->cycleMode = lambda((cv)
+  let((next)
+    next = Sg->nextMode(Sg->currentMode(cv))
+    when(next
+      Sg->applyMode(cv next)
+      next
+    )
+  )
+)
+
+; Visibility step of applyMode (run from a timer). Does nothing if the
+; cellView or window was closed, the mode deleted, or another mode applied
+; to the cellView meanwhile. Returns t if it ran, else nil.
+procedure(_deferredApplyMode(libName cellName viewName modeName winNum)
+  let((cv mode win)
+    cv = dbFindOpenCellViewByName(libName cellName viewName)
+    mode = _modeRegistry[modeName]
+    win = car(List->filter(hiGetWindowList() lambda((w) w~>windowNum == winNum)))
+    when(cv && mode && win && _currentModes[cv] == modeName
+      foreach(g Sg->listGrids(techGetTechFile(cv))
+        _setGridVisible(win g List->contains(mode->visible g))
+      )
+      ; a visibility change is not drawn until the next redraw (scroll, zoom)
+      hiRedraw(win)
+      t
+    )
+  )
+)
+
+
+;------------------------------------------------------------------
+; DEFAULT MODES
+;------------------------------------------------------------------
+; procedure(_defaultModeCB(args)
+;   cv = geGetEditCellView()
+;   unless(cv->snapGridActive == Sg->defaultMode
+;     cv->snapGridActive = Sg->defaultMode
+;     Sg->applyMode(cv Sg->defaultMode)
+;   )
+; )
+;
+; Sg->registerDefaultMode = lambda((modeName)
+;   unless(mode error("applyMode: mode %s does not exist" modeName))
+;   Sg->defaultMode = modeName
+;   deRegUserTriggers("maskLayout" nil nil '_defaultModeCB)
+;   deRegUserTriggers("maskLayoutXL" nil nil '_defaultModeCB)
+;   deRegUserTriggers("maskLayoutEXL" nil nil '_defaultModeCB)
+; )
+
+
+boxRegister("SnapGrid" Sg)

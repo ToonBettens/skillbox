@@ -1,0 +1,596 @@
+Mpt = list(nil)
+
+;------------------------------------------------------------------
+; Mpt: multi-patterning (mask colors), a simple layer on top of
+; Virtuoso's coloring engine.
+;
+; PDK-independent: the number of masks per layer comes from the
+; techfile (techLayers maskNumber). Technology policy belongs in the
+; site: Cadence's "mpt" env vars in its .cdsenv, or mptSetFlow in its
+; .cdsinit. Mpt->engine/method/autoLock/showColors get or set the few
+; that change during a session (toolbar, CIW); Mpt->configure holds
+; Mpt's own settings (lock mode, layers); Mpt->status shows them all.
+;
+; Colors are numbered: 0 = gray (uncolored), n = "mask<n>Color".
+; Lock mode (Mpt->configure ?lock, default t): set, cycle and recolor
+; lock their result, and check reports gray AND unlocked shapes
+; (signoff: all colored and locked). With ?lock nil (technologies that
+; sign off unlocked colors) results stay unlocked and check reports
+; only gray shapes. lock/unlock/toggleLock work in both modes.
+;
+; Actions take a list of figures (bindkeys pass the selection), skip
+; what cannot be colored, and return a result DPL:
+;   r->done    int               - shapes changed
+;   r->skipped list((reason n))   - shapes skipped, per reason
+; Mpt->report(label r) prints it in the CIW.
+; Vias and instances are not handled (only shapes).
+;------------------------------------------------------------------
+
+_mptLayers = nil   ; layer names Mpt works on; nil = every colorable layer
+_mptLock = t       ; lock mode: actions lock their result, check wants locks
+
+;%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+; HELPERS
+;%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+procedure(_mptNewResult()
+  list(nil 'done 0 'skipped nil)
+)
+
+; Count one skipped shape under reason (string).
+procedure(_mptSkip(r reason)
+  let((entry)
+    entry = assoc(reason r->skipped)
+    if(entry
+      rplaca(cdr(entry) cadr(entry) + 1)
+      r->skipped = append(r->skipped list(list(reason 1))))
+    r
+  )
+)
+
+; Number of masks of a figure's layer if Mpt may color it, else a
+; skip reason (string). cache: table layerName -> masks.
+procedure(_mptMasks(fig cache)
+  let((layer masks)
+    layer = car(errset(fig~>layerName))
+    cond(
+      (!layer || !car(errset(dbIsShapeColoringAllowed(fig)))
+        "not a colorable shape")
+      (_mptLayers && !member(layer _mptLayers)
+        "layer not in Mpt layers")
+      (t
+        masks = cache[layer]
+        unless(masks
+          masks = or(car(errset(techGetLayerNumColorMasks(techGetTechFile(fig~>cellView) layer))) 1)
+          cache[layer] = masks)
+        if(masks >= 2 masks "layer has one mask"))
+    )
+  )
+)
+
+; Set color n (0 = gray) on a colorable shape, unlocking first;
+; lock it again when colored (lock mode). Returns t when the shape has color n.
+procedure(_mptPut(fig n)
+  let((color)
+    color = if(n == 0 "grayColor" sprintf(nil "mask%dColor" n))
+    when(dbIsShapeColorLocked(fig) dbSetShapeColorLocked(fig nil))
+    dbSetShapeColor(fig color)
+    when(_mptLock && n > 0 && dbGetShapeColor(fig) == color dbSetShapeColorLocked(fig t))
+    dbGetShapeColor(fig) == color
+  )
+)
+
+; Run fn(fig masks) on every figure Mpt may color; fn returns t (done)
+; or a skip reason. Returns the result DPL.
+procedure(_mptEach(figs fn)
+  let((r cache masks res)
+    r = _mptNewResult()
+    cache = makeTable('mptMasks nil)
+    foreach(fig figs
+      masks = _mptMasks(fig cache)
+      res = if(stringp(masks) masks funcall(fn fig masks))
+      if(res == t
+        r->done = r->done + 1
+        _mptSkip(r if(stringp(res) res "failed")))
+    )
+    r
+  )
+)
+
+;%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+; CONFIGURATION
+;%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+;------------------------------------------------------------------
+; Mpt->configure([?lock] [?layers])
+;
+; Set Mpt's own settings for the session; only the given keys change.
+; Engine settings: Mpt->engine/method/autoLock/showColors, or the
+; Cadence mpt env vars in the site setup.
+;
+; Arguments:
+;   lock   : boolean      - Lock mode (default t): actions lock their result
+;                           and check reports unlocked shapes. nil for
+;                           technologies that sign off unlocked colors.
+;   layers : list(string) - Layers Mpt works on; nil = every colorable layer.
+;
+; Returns:
+;   t
+;------------------------------------------------------------------
+Mpt->configure = lambda((@key (lock 'keep) (layers 'keep))
+  let(()
+    unless(lock == 'keep
+      _mptLock = lock && t)
+    unless(layers == 'keep
+      unless(listp(layers) && forall(l layers stringp(l))
+        error("Mpt->configure: layers must be a list of layer names, got %L" layers))
+      _mptLayers = layers)
+    t
+  )
+)
+
+;------------------------------------------------------------------
+; Get or set a boolean mpt env var: on = 'get returns it, else sets it.
+procedure(_mptEnvBool(name on)
+  let(()
+    unless(on == 'get envSetVal("mpt" name 'boolean on && t))
+    envGetVal("mpt" name) && t
+  )
+)
+
+;------------------------------------------------------------------
+; Mpt->engine([on])
+;
+; Get or set the coloring engine. On: shapes are colored as they are
+; added, moved or changed, and recolor (bindkey 0) works. Off: edits
+; leave colors as they are (new shapes stay gray); explicit colors
+; (1/2/3, Shift+0) and locks still work. Switched with mptActivate,
+; which also sets env mpt coloringEngineEnabled and, when switching on,
+; may offer to update outdated colors (env mpt updateColorOnActivate).
+;
+; Arguments:
+;   on : boolean - New state; leave out to only read it.
+;
+; Returns:
+;   boolean - Engine on.
+;------------------------------------------------------------------
+Mpt->engine = lambda((@optional (on 'get))
+  let(()
+    unless(on == 'get mptActivate(on && t))
+    _mptEnvBool("coloringEngineEnabled" 'get)
+  )
+)
+
+;------------------------------------------------------------------
+; Mpt->autoLock([on])
+;
+; Get or set auto-lock: a shape the engine colors from a locked
+; connected shape gets locked too (adding, moving, stretching). Cadence
+; only applies env mpt autoPropagateLock when propagateLocksToConnectedShapes
+; is on too, so switching it on sets both; off clears only the first.
+;
+; Arguments:
+;   on : boolean - New state; leave out to only read it.
+;
+; Returns:
+;   boolean - Auto-lock on (both env vars on).
+;------------------------------------------------------------------
+Mpt->autoLock = lambda((@optional (on 'get))
+  let(()
+    when(on && on != 'get _mptEnvBool("propagateLocksToConnectedShapes" t))
+    _mptEnvBool("autoPropagateLock" on) && _mptEnvBool("propagateLocksToConnectedShapes" 'get)
+  )
+)
+
+;------------------------------------------------------------------
+; Mpt->method([method])
+;
+; Get or set the engine's default coloring method.
+;
+; Arguments:
+;   method : string - "connectedShapes" (touching shapes share a color)
+;                     or "colorSpacing" (also same-mask spacing rules);
+;                     leave out to only read it.
+;
+; Returns:
+;   string - The coloring method.
+;------------------------------------------------------------------
+Mpt->method = lambda((@optional (method 'get))
+  let(()
+    unless(method == 'get
+      unless(member(method '("connectedShapes" "colorSpacing"))
+        error("Mpt->method: must be \"connectedShapes\" or \"colorSpacing\", got %L" method))
+      mptSetDefaultColoringMethod(method))
+    ; the env var, not mptGetDefaultColoringMethod(): they stay in sync,
+    ; and the function is too slow for toolbar conditions (GUI lag)
+    envGetVal("mpt" "defaultColoringMethod")
+  )
+)
+
+;------------------------------------------------------------------
+; Mpt->showColors([on])
+;
+; Get or set the mask color display (env mpt displayMaskColor); a
+; change redraws the current window.
+;
+; Arguments:
+;   on : boolean - New state; leave out to only read it.
+;
+; Returns:
+;   boolean - Mask colors shown.
+;------------------------------------------------------------------
+Mpt->showColors = lambda((@optional (on 'get))
+  let((state win)
+    state = _mptEnvBool("displayMaskColor" on)
+    unless(on == 'get
+      win = hiGetCurrentWindow()
+      when(win hiRedraw(win)))
+    state
+  )
+)
+
+;------------------------------------------------------------------
+; Mpt->layers(cv)
+;
+; Colorable layers of a cellView's techfile (2 or more masks). Cached
+; per techfile, so it is cheap enough for a toolbar condition.
+;
+; Arguments:
+;   cv : dbId - CellView.
+;
+; Returns:
+;   list((layerName masks) ...) - In techfile order; nil if none (or no cv).
+;------------------------------------------------------------------
+_mptTechLayers = makeTable('mptTechLayers 'none)   ; techfile -> layers
+Mpt->layers = lambda((cv)
+  let((tf layers masks)
+    tf = cv && car(errset(techGetTechFile(cv)))
+    when(tf
+      layers = _mptTechLayers[tf]
+      when(layers == 'none
+        layers = nil
+        foreach(l tf~>layers
+          masks = car(errset(techGetLayerNumColorMasks(tf l~>name)))
+          when(masks && masks >= 2 layers = cons(list(l~>name masks) layers)))
+        layers = reverse(layers)
+        _mptTechLayers[tf] = layers))
+    and(tf layers)
+  )
+)
+
+;------------------------------------------------------------------
+; Mpt->status([cv])
+;
+; Print the multi-patterning setup: engine, method, lock mode, lock
+; propagation, Mpt layers, and with a cellView its colorable layers and mask counts.
+;
+; Arguments:
+;   cv : dbId - CellView (optional) whose techfile is listed.
+;
+; Returns:
+;   list((layerName masks) ...) - Colorable layers of cv's techfile (nil without cv).
+;------------------------------------------------------------------
+Mpt->status = lambda((@optional (cv nil))
+  let((layers)
+    printf("Mpt: engine %s, method %s, mask colors %s\n"
+      if(Mpt->engine() "on" "off")
+      car(errset(Mpt->method()))
+      if(Mpt->showColors() "shown" "hidden"))
+    printf("Mpt: lock mode %s, auto-lock %s, lock connected shapes %s\n"
+      if(_mptLock "on" "off")
+      if(Mpt->autoLock() "on" "off")
+      if(envGetVal("mpt" "propagateLocksToConnectedShapes") "on" "off"))
+    printf("Mpt: layers %s\n" if(_mptLayers buildString(_mptLayers) "all colorable"))
+    when(cv
+      layers = Mpt->layers(cv)
+      printf("Mpt: colorable in %s: %s\n" or(car(errset(techGetTechFile(cv)~>libName)) "?")
+        if(layers buildString(mapcar(lambda((x) sprintf(nil "%s(%d)" car(x) cadr(x))) layers) ", ")
+          "none")))
+    layers
+  )
+)
+
+;%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+; QUERIES
+;%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+;------------------------------------------------------------------
+; Mpt->color(fig)
+;
+; Color number of a shape.
+;
+; Arguments:
+;   fig : dbId - Shape.
+;
+; Returns:
+;   int - 0 for gray (uncolored), n for mask<n>Color; nil if not a colorable shape.
+;------------------------------------------------------------------
+Mpt->color = lambda((fig)
+  let((c)
+    c = car(errset(dbGetShapeColor(fig)))
+    cond(
+      (!stringp(c) nil)
+      (rexMatchp("^mask[0-9]+Color$" c) atoi(substring(c 5 strlen(c) - 9)))
+      (t 0)
+    )
+  )
+)
+
+;------------------------------------------------------------------
+; Mpt->numMasks(fig)
+;
+; Number of masks of a shape's layer, as Mpt sees it.
+;
+; Arguments:
+;   fig : dbId - Shape.
+;
+; Returns:
+;   int - Masks (>= 2), or nil if Mpt does not color this shape.
+;------------------------------------------------------------------
+Mpt->numMasks = lambda((fig)
+  let((masks)
+    masks = _mptMasks(fig makeTable('mptMasks nil))
+    if(integerp(masks) masks nil)
+  )
+)
+
+;%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+; ACTIONS
+;%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+;------------------------------------------------------------------
+; Mpt->setColor(figs n)
+;
+; Give shapes mask n, locked in lock mode (bindkeys 1, 2, 3).
+;
+; Arguments:
+;   figs : list(dbId) - Shapes.
+;   n    : int        - Mask number (>= 1).
+;
+; Returns:
+;   DPL - Result (done, skipped); shapes whose layer has fewer than n
+;         masks are skipped.
+;------------------------------------------------------------------
+Mpt->setColor = lambda((figs n)
+  unless(integerp(n) && n >= 1
+    error("Mpt->setColor: n must be an integer >= 1, got %L" n))
+  _mptEach(figs
+    lambda((fig masks)
+      cond(
+        (n > masks sprintf(nil "layer has %d masks" masks))
+        (_mptPut(fig n) t)
+      )))
+)
+
+;------------------------------------------------------------------
+; Mpt->cycle(figs)
+;
+; Give each shape the next mask of its layer (1 -> 2 -> ... -> 1),
+; locked in lock mode (bindkey Shift+0). A gray shape gets mask 1.
+;
+; Arguments:
+;   figs : list(dbId) - Shapes.
+;
+; Returns:
+;   DPL - Result (done, skipped).
+;------------------------------------------------------------------
+Mpt->cycle = lambda((figs)
+  _mptEach(figs
+    lambda((fig masks)
+      _mptPut(fig mod(Mpt->color(fig) masks) + 1)))
+)
+
+;------------------------------------------------------------------
+; Mpt->lock(figs) / Mpt->unlock(figs)
+;
+; Lock or unlock the colors of shapes. Gray shapes cannot be locked
+; (skipped).
+;
+; Arguments:
+;   figs : list(dbId) - Shapes.
+;
+; Returns:
+;   DPL - Result (done, skipped).
+;------------------------------------------------------------------
+Mpt->lock = lambda((figs)
+  _mptEach(figs
+    lambda((fig _masks)
+      cond(
+        (Mpt->color(fig) == 0 "uncolored")
+        (dbIsShapeColorLocked(fig) "already locked")
+        (dbSetShapeColorLocked(fig t) t)
+      )))
+)
+
+Mpt->unlock = lambda((figs)
+  _mptEach(figs
+    lambda((fig _masks)
+      cond(
+        (!dbIsShapeColorLocked(fig) "not locked")
+        (dbSetShapeColorLocked(fig nil) t)
+      )))
+)
+
+;------------------------------------------------------------------
+; Mpt->toggleLock(figs)
+;
+; Flip the lock of the selection as a whole (bindkey Ctrl+0): if any
+; colored shape is unlocked, lock them all; otherwise unlock them all.
+;
+; Arguments:
+;   figs : list(dbId) - Shapes.
+;
+; Returns:
+;   DPL - Result (done, skipped) plus r->action: "locked" or "unlocked".
+;------------------------------------------------------------------
+Mpt->toggleLock = lambda((figs)
+  let((cache open r)
+    cache = makeTable('mptMasks nil)
+    open = exists(fig figs
+      integerp(_mptMasks(fig cache)) && Mpt->color(fig) > 0 && !dbIsShapeColorLocked(fig))
+    r = if(open Mpt->lock(figs) Mpt->unlock(figs))
+    r->action = if(open "locked" "unlocked")
+    r
+  )
+)
+
+;------------------------------------------------------------------
+; Mpt->recolor(figs [?method])
+;
+; Let the coloring engine color these shapes again (bindkey 0):
+; unlock them, run the engine on them (locked shapes around them stay
+; as they are), then lock the result (lock mode). Needs the engine on
+; (Mpt->engine(t)).
+; With method, the engine uses that method for this call only, e.g.
+; "colorSpacing" (color from the surroundings) while the engine works
+; with "connectedShapes" during editing. A coloring method stored in
+; the design or per layer (mptSetLayerColoringMethod) may override it.
+;
+; Arguments:
+;   figs   : list(dbId) - Shapes, all in one cellView.
+;   method : string     - "connectedShapes" or "colorSpacing" for this
+;                         call; nil = the engine's current method.
+;
+; Returns:
+;   DPL - Result: done = shapes colored; skipped includes
+;         "left gray by the engine".
+;------------------------------------------------------------------
+Mpt->recolor = lambda((figs @key (method nil))
+  let((r todo cv saved ok)
+    when(method && !member(method '("connectedShapes" "colorSpacing"))
+      error("Mpt->recolor: method must be \"connectedShapes\" or \"colorSpacing\", got %L" method))
+    unless(Mpt->engine()
+      printf("Mpt: the coloring engine is off (Mpt->engine(t))\n"))
+    ; pass 1: unlock what may be colored
+    r = _mptEach(figs
+      lambda((fig _masks)
+        when(dbIsShapeColorLocked(fig) dbSetShapeColorLocked(fig nil))
+        todo = cons(fig todo)
+        t))
+    r->done = 0
+    when(todo
+      cv = car(todo)~>cellView
+      if(method then
+        saved = Mpt->method()
+        mptSetDefaultColoringMethod(method)
+        ok = errset(mptReColorSelection(cv todo) t)
+        mptSetDefaultColoringMethod(saved)
+        unless(ok error("Mpt->recolor: the coloring engine failed, see above"))
+      else
+        mptReColorSelection(cv todo))
+      ; pass 2: count (and lock) the colored ones
+      foreach(fig todo
+        if(Mpt->color(fig) > 0
+          (!_mptLock || dbSetShapeColorLocked(fig t)) && (r->done = r->done + 1)
+          _mptSkip(r "left gray by the engine")))
+    )
+    r
+  )
+)
+
+;------------------------------------------------------------------
+; Mpt->lockAll(cv) / Mpt->unlockAll(cv)
+;
+; Lock or unlock every colored shape of a cellView (this level only).
+;
+; Arguments:
+;   cv : dbId - CellView.
+;
+; Returns:
+;   DPL - Result (done, skipped: "uncolored", "already locked", ...).
+;------------------------------------------------------------------
+Mpt->lockAll = lambda((cv)
+  Mpt->lock(cv~>shapes)
+)
+
+Mpt->unlockAll = lambda((cv)
+  Mpt->unlock(cv~>shapes)
+)
+
+;------------------------------------------------------------------
+; Mpt->report(label r)
+;
+; Print an action result in the CIW, e.g.
+;   "mask1 locked: 6 shapes (2 skipped: not a colorable shape)".
+;
+; Arguments:
+;   label : string - What was done; nil = r->action.
+;   r     : DPL    - Result of an action.
+;
+; Returns:
+;   DPL - r.
+;------------------------------------------------------------------
+Mpt->report = lambda((label r)
+  let((n)
+    n = 0
+    foreach(s r->skipped n = n + cadr(s))
+    printf("%s: %d shape%s%s\n" label || r->action || "Mpt" r->done if(r->done == 1 "" "s")
+      if(r->skipped
+        sprintf(nil " (%d skipped: %s)" n
+          buildString(mapcar(lambda((s) sprintf(nil "%d %s" cadr(s) car(s))) r->skipped) ", "))
+        ""))
+    r
+  )
+)
+
+;%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+; SIGNOFF CHECK
+;%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+;------------------------------------------------------------------
+; Mpt->check(cv [?hier t] [?print t])
+;
+; Find shapes that are gray (uncolored) or, in lock mode, colored but
+; unlocked, per cell and layer, through the hierarchy. Changes nothing.
+; Signoff needs every colorable shape colored (and locked in lock mode). Pcell masters are
+; marked: the engine colors those.
+;
+; Arguments:
+;   cv    : dbId    - Top cellView.
+;   hier  : boolean - Also check every master below (default t).
+;   print : boolean - Print the findings in the CIW (default t).
+;
+; Returns:
+;   list((cellName layer gray unlocked pcell) ...) - Problems; nil = all locked.
+;------------------------------------------------------------------
+Mpt->check = lambda((cv @key (hier t) (print t))
+  let((seen todo problems cache cur counts c name pcell (cells 0))
+    seen = makeTable('mptSeen nil)
+    cache = makeTable('mptMasks nil)
+    todo = list(cv)
+    while(todo
+      cur = car(todo)
+      todo = cdr(todo)
+      unless(seen[cur]
+        seen[cur] = t
+        cells = cells + 1
+        counts = makeTable('mptCounts nil)   ; layer -> (gray unlocked)
+        foreach(fig cur~>shapes
+          when(integerp(_mptMasks(fig cache))
+            c = or(counts[fig~>layerName] list(0 0))
+            cond(
+              (Mpt->color(fig) == 0 counts[fig~>layerName] = list(car(c) + 1 cadr(c)))
+              (_mptLock && !dbIsShapeColorLocked(fig) counts[fig~>layerName] = list(car(c) cadr(c) + 1))
+            )))
+        name = sprintf(nil "%s/%s/%s" cur~>libName cur~>cellName cur~>viewName)
+        pcell = cur~>superMaster && t
+        foreach(layer sort(counts~>? 'alphalessp)
+          problems = cons(list(name layer car(counts[layer]) cadr(counts[layer]) pcell) problems))
+        when(hier
+          foreach(m cur~>instHeaders~>master
+            when(m && !seen[m] todo = append(todo list(m)))))
+      )
+    )
+    problems = reverse(problems)
+    when(print
+      if(problems
+        foreach(p problems
+          printf("Mpt check: %s %s: %d gray, %d unlocked%s\n"
+            car(p) cadr(p) caddr(p) cadddr(p) if(nth(4 p) " (pcell)" "")))
+        printf("Mpt check: all colored%s (%d cell%s)\n"
+          if(_mptLock " and locked" "") cells if(cells == 1 "" "s"))))
+    problems
+  )
+)
+
+boxRegister("Mpt" Mpt)

@@ -1,0 +1,180 @@
+;==================================================================
+; skillbox.ils - Box registry. Load this file; boxes come with boxImport:
+;
+;   unless(boundp('skillboxLoaded) load("/path/to/skillbox/skillbox.ils"))
+;   Layout = boxImport("Layout")
+;
+; No setSkillPath needed: boxRoot (a SKILL global) is the folder this
+; file was loaded from, and boxImport loads <boxRoot>/<Name>/box.ils.
+;==================================================================
+inSkill(skillboxLoaded = t)
+inSkill(boxRoot = let((f) f = simplifyFilename(get_filename(piport))
+                    substring(f 1 strlen(f) - strlen(rindex(f "/")))))
+importSkillVar(boxRoot)
+
+;------------------------------------------------------------------
+; boxRegistry - Main registry table
+;------------------------------------------------------------------
+unless(boundp('boxRegistry)
+  boxRegistry = makeTable('boxRegistry nil)
+)
+
+;------------------------------------------------------------------
+; boxRegister(name box [?replace t])
+;
+; Register a box object in the registry.
+;
+; Arguments:
+;   name    : string  - Box name / registry key.
+;   box     : any     - Box object (a disembodied property list).
+;   replace : boolean - If nil, error when an entry already exists.
+;                       If non-nil (default), overwrite any existing entry.
+;
+; Returns:
+;   t
+;------------------------------------------------------------------
+procedure(boxRegister(name box @key (replace t))
+  unless(stringp(name)
+    error("boxRegister: name must be a string, got %L" name)
+  )
+  when((!replace) && boxRegistry[name]
+    error("boxRegister: box %s already defined (use ?replace t)" name)
+  )
+  when(box->name
+    error("boxRegister: box %s already defines \"name\" as a member" name)
+  )
+  box->name = name
+  boxRegistry[name] = box
+  t
+)
+
+;------------------------------------------------------------------
+; boxGet(name)
+;
+; Retrieve a box object from the registry.
+;
+; Arguments:
+;   name : string - Box name / registry key.
+;
+; Returns:
+;   Box object, or nil if it isn't registered.
+;------------------------------------------------------------------
+procedure(boxGet(name)
+  unless(stringp(name)
+    error("boxGet: name must be a string, got %L" name)
+  )
+  boxRegistry[name]
+)
+
+;------------------------------------------------------------------
+; boxClear(name)
+;
+; Remove a box object from the registry.
+;
+; Arguments:
+;   name : string - Box name / registry key.
+;
+; Returns:
+;   t
+;------------------------------------------------------------------
+procedure(boxClear(name)
+  unless(stringp(name)
+    error("boxClear: name must be a string, got %L" name)
+  )
+  boxRegistry[name] = nil
+  t
+)
+
+;------------------------------------------------------------------
+; boxImport(name @key (path nil) (reload nil))
+;
+; Load (if needed) and return a box object.
+;
+; Arguments:
+;   name   : string  - Box name / registry key.
+;   path   : string  - Optional entrypoint file path to load. If nil, defaults to
+;                      "<boxRoot>/<name>/box.ils" (boxRoot: the folder of skillbox.ils).
+;   reload : boolean - If non-nil, clear the registry entry and reload the file.
+;
+; Returns:
+;   Box object
+;------------------------------------------------------------------
+procedure(boxImport(name @key (path nil) (reload nil))
+  let((box)
+    unless(stringp(name)
+      error("boxImport: name must be a string, got %L" name)
+    )
+    unless((!path) || stringp(path)
+      error("boxImport: path must be nil or a string, got %L" path)
+    )
+
+    when(reload
+      boxClear(name)
+    )
+
+    if(boxRegistry[name] then
+      boxRegistry[name]
+    else
+      unless(path
+        path = sprintf(nil "%s/%s/box.ils" boxRoot name)
+      )
+
+      load(path)
+
+      box = boxRegistry[name]
+      unless(box
+        error("boxImport: %s did not register itself as %s" path name)
+      )
+
+      box
+    )
+  )
+)
+
+;------------------------------------------------------------------
+; boxList(@key (print t))
+;
+; List all boxes currently registered in boxRegistry.
+;
+; Arguments:
+;   print : boolean - If non-nil (default), print the box names to CIW.
+;
+; Returns:
+;   list(string) - Box names (sorted alphabetically).
+;------------------------------------------------------------------
+procedure(boxList(@key (print t))
+  let((names)
+    names = nil
+    foreach(key boxRegistry
+      when(boxRegistry[key]
+        names = cons(key names)
+      )
+    )
+
+    names = sort(names 'alphalessp)
+
+    when(print
+      printf("Registered boxes (%d):\n" length(names))
+      foreach(n names
+        printf("  - %s\n" n)
+      )
+    )
+
+    names
+  )
+)
+
+;------------------------------------------------------------------
+; assertError(expr)
+;
+; Assert that evaluating expr raises an error.
+;
+; Usage:
+;   assertError(error())
+;
+; Arguments:
+;   expr : any - Expression to evaluate.
+;------------------------------------------------------------------
+defmacro(assertError (expr)
+  `assert(errset(,expr) == nil)
+)

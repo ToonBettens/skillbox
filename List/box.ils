@@ -1,0 +1,516 @@
+List = list(nil)
+;------------------------------------------------------------------
+; Performance notes on SKILL lists and list operations.
+;
+; SKILL lists are implemented as *linked lists*. That means many operations
+; involve walking pointers from the head of the list, and the choice of
+; pattern (prepend vs append, traversal vs indexing) matters for performance.
+;
+; - Prefer List->prepend + List->reverse over List->append in loops.
+;     * List->prepend is O(1).
+;     * List->append is O(n).
+;   So if you're building a list element-by-element, prepend+reverse is
+;   typically more efficient then repeated append calls.
+;
+; - Prefer memq/remq/assq-style behavior when possible.
+;     * List->contains(?mode 'eq) is typically faster than ?mode 'equal.
+;     * Use ?mode 'eq when elements are eq-comparable (symbols, dbIds).
+;
+; - Avoid repeated List->nth / List->slice inside loops.
+;     * These walk the list each time (linked list), so nested use can become slow.
+;     * Prefer one-pass traversal with head/tail (foreach/while).
+;
+; - For large “set” operations (difference/contains/index), consider tables.
+;     * Repeated membership tests on long lists are costly.
+;     * If performance matters, build a makeTable() “set” once and do O(1)-ish
+;       membership checks rather than repeated member/memq scans.
+;------------------------------------------------------------------
+
+;------------------------------------------------------------------
+; length(lst)
+;
+; Get the length of a list.
+;
+; Arguments:
+;   lst : list(any) - List.
+;
+; Returns:
+;   int : Number of elements.
+;------------------------------------------------------------------
+List->length = lambda((lst)
+  length(lst)
+)
+
+;------------------------------------------------------------------
+; head(lst)
+;
+; Get the first element.
+;
+; Arguments:
+;   lst : list(any) - List.
+;
+; Returns:
+;   any : First element.
+;------------------------------------------------------------------
+List->head = lambda((lst)
+  car(lst)
+)
+
+;------------------------------------------------------------------
+; tail(lst)
+;
+; Get the list without the first element.
+;
+; Arguments:
+;   lst : list(any) - List.
+;
+; Returns:
+;   list(any) : Tail of list.
+;------------------------------------------------------------------
+List->tail = lambda((lst)
+  cdr(lst)
+)
+
+;------------------------------------------------------------------
+; last(lst)
+;
+; Get the last element.
+;
+; Arguments:
+;   lst : list(any) - List (must be non-empty).
+;
+; Returns:
+;   any : Last element.
+;------------------------------------------------------------------
+List->last = lambda((lst)
+  car(last(lst))
+)
+
+;------------------------------------------------------------------
+; nth(lst n)
+;
+; Get element at index n (0-based).
+; You can also access with negative indices.
+;
+; Arguments:
+;   lst : list(any) - List.
+;   n   : int       - Index.
+;
+; Returns:
+;   any : Element at index n.
+;------------------------------------------------------------------
+List->nth = lambda((lst n)
+  let((len idx)
+    unless(integerp(n) error("nth: n must be an integer, got %L" n))
+    len = List->length(lst)
+    idx = if(n < 0 then len + n else n)
+    unless(idx >= 0 && idx < len error("nth: index out of range (n=%L, len=%L)" n len))
+    nth(idx lst)
+  )
+)
+
+;------------------------------------------------------------------
+; prepend(lst x)
+;
+; Prepend element x to list.
+;
+; Arguments:
+;   lst : list(any) - List.
+;   x   : any       - Element.
+;
+; Returns:
+;   list(any) : New list.
+;------------------------------------------------------------------
+List->prepend = lambda((lst x)
+  cons(x lst)
+)
+
+;------------------------------------------------------------------
+; append(lst x)
+;
+; Append element x to end of list.
+;
+; Arguments:
+;   lst : list(any) - List.
+;
+; Returns:
+;   list(any) : New list.
+;------------------------------------------------------------------
+List->append = lambda((lst x)
+  append1(lst x)
+)
+
+;------------------------------------------------------------------
+; pop(lst n)
+;
+; Pop an element from a list at index n.
+; Negative indices are allowed.
+;
+; Arguments:
+;   lst : list(any) - List.
+;   n   : int       - Index.
+;
+; Returns:
+;   list(any) : New list.
+;------------------------------------------------------------------
+List->pop = lambda((lst n)
+  let((len idx acc idxCur p)
+    unless(integerp(n)
+      error("removeAt: n must be an integer, got %L" n)
+    )
+
+    len = List->length(lst)
+    idx = if(n < 0 then len + n else n)
+
+    unless(idx >= 0 && idx < len
+      error("removeAt: index out of range (n=%L, len=%L)" n len)
+    )
+
+    acc = nil
+    idxCur = 0
+    p = lst
+    while(p
+      when(idxCur != idx
+        acc = List->prepend(acc List->head(p))
+      )
+      p = List->tail(p)
+      idxCur = idxCur + 1
+    )
+    List->reverse(acc)
+  )
+)
+
+;------------------------------------------------------------------
+; concat(lists)
+;
+; Concatenate a list of lists into a single list.
+;
+; Arguments:
+;   list : list(list(any)) - List of lists.
+;
+; Returns:
+;   list(any) : Concatenated list.
+;------------------------------------------------------------------
+List->concat = lambda((lists)
+  case(List->length(lists)
+    (0 nil)
+    (1 List->head(lists))
+    (t apply('append lists))
+  )
+)
+
+;------------------------------------------------------------------
+; reverse(lst)
+;
+; Reverse a list.
+;
+; Arguments:
+;   lst : list(any) - List.
+;
+; Returns:
+;   list(any) : Reversed list.
+;------------------------------------------------------------------
+List->reverse = lambda((lst)
+  reverse(lst)
+)
+
+;------------------------------------------------------------------
+; copy(lst)
+;
+; Shallow copy a list.
+;
+; Arguments:
+;   lst : list(any) - List.
+;
+; Returns:
+;   list(any) : Copy of lst.
+;------------------------------------------------------------------
+List->copy = lambda((lst)
+  copy(lst)
+)
+
+;------------------------------------------------------------------
+; contains(lst x [?mode 'equal])
+;
+; Check whether a list contains x.
+;
+; Arguments:
+;   lst  : list(any) - List.
+;   x    : any       - Element.
+;   mode : symbol    - Compare mode: 'equal or 'eq.
+;
+; Returns:
+;   bool : t if found, nil otherwise.
+;------------------------------------------------------------------
+List->contains = lambda((lst x @key (mode 'equal) (tabular nil))
+  case(mode
+    ('equal member(x lst) != nil)
+    ('eq memq(x lst) != nil)
+    (t error("contains: unknown ?mode %L (use 'equal or 'eq)" mode))
+  )
+)
+
+;------------------------------------------------------------------
+; index(lst x [?mode 'equal])
+;
+; Return the index of the first occurrence in a list.
+;
+; Arguments:
+;   lst  : list(any) - List.
+;   x    : any       - Element.
+;   mode : symbol    - Compare mode: 'equal or 'eq.
+;
+; Returns:
+;   int|nil : Index of x, or nil if not found.
+;------------------------------------------------------------------
+List->index = lambda((lst x @key (mode 'equal))
+  let((idx1 idx0 p found)
+    unless(mode == 'equal || mode == 'eq
+      error("index: unknown ?mode %L (use 'equal or 'eq)" mode)
+    )
+
+    if(mode == 'equal then
+      idx1 = lindex(lst x)
+      if(!idx1 then nil else idx1 - 1)
+    else
+      idx0 = 0
+      p = lst
+      found = nil
+      while(p && !found
+        when(eq(List->head(p) x)
+          found = t
+        )
+        when(!found
+          p = List->tail(p)
+          idx0 = idx0 + 1
+        )
+      )
+      if(found then idx0 else nil)
+    )
+  )
+)
+
+;------------------------------------------------------------------
+; remove(lst x [?mode 'equal])
+;
+; Create a copy of lst with all occurrences of x removed.
+;
+; Arguments:
+;   lst  : list(any) - List.
+;   x    : any       - Element to remove.
+;   mode : symbol    - Compare mode: 'equal or 'eq.
+;
+; Returns:
+;   list(any) : New list.
+;------------------------------------------------------------------
+List->remove = lambda((lst x @key (mode 'equal))
+  case(mode
+    ('equal remove(x lst))
+    ('eq remq(x lst))
+    (t error("remove: unknown ?mode %L (use 'equal or 'eq)" mode))
+  )
+)
+
+;------------------------------------------------------------------
+; difference(a b [?mode 'equal])
+;
+; Return elements in a that are not present in b.
+;
+; Arguments:
+;   a    : list(any) - List to subtract from.
+;   b    : list(any) - Elements to remove.
+;   mode : symbol    - Compare mode: 'equal, 'eq or 'table.
+;
+; Returns:
+;   list(any) : New list.
+;------------------------------------------------------------------
+List->difference = lambda((a b @key (mode 'equal))
+  let((bset)
+    unless(mode == 'equal || mode == 'eq || mode == 'table
+      error("difference: unknown ?mode %L (use 'equal, 'eq or 'table)" mode)
+    )
+    when(mode == 'table
+      bset = makeTable('bset nil)
+      foreach(y b bset[y]=t)
+      b = bset
+      mode = 'equal
+    )
+    setof(x a !List->contains(b x ?mode mode))
+  )
+)
+
+;------------------------------------------------------------------
+; filter(lst pred)
+;
+; Keep elements for which pred(x) is true.
+;
+; Arguments:
+;   lst  : list(any) - List.
+;   pred : function  - Predicate function of 1 arg.
+;
+; Returns:
+;   list(any) : New list.
+;------------------------------------------------------------------
+List->filter = lambda((lst pred)
+  unless(procedurep(pred) error("filter: pred must be a function"))
+  setof(x lst pred(x))
+)
+
+;------------------------------------------------------------------
+; slice(lst start [stop])
+;
+; Return lst[start:stop]. Start is inclusive, stop is exclusive.
+; 0-based indices. Negative indexing is allowed.
+;
+; Behavior:
+;   - stop defaults to length(lst)
+;   - negative indices are converted using len + idx
+;   - out-of-range indices raise an error
+;   - if start >= stop, returns nil
+;
+; Arguments:
+;   lst   : list(any) - List.
+;   start : int       - Start index (inclusive).
+;   stop  : int       - Stop index (exclusive).
+;
+; Returns:
+;   list(any) : New list.
+;------------------------------------------------------------------
+List->slice = lambda((lst start @optional stop)
+  let((len s e p acc idxCur)
+    unless(integerp(start) error("slice: start must be an integer, got %L" start))
+    unless(!stop || integerp(stop) error("slice: stop must be an integer or nil, got %L" stop))
+
+    len = List->length(lst)
+
+    s = start
+    e = if(!stop then len else stop)
+
+    when(s < 0 s = len + s)
+    when(e < 0 e = len + e)
+
+    unless(s >= 0 && s <= len error("slice: start out of range (start=%L, len=%L)" s len))
+    unless(e >= 0 && e <= len error("slice: stop out of range (stop=%L, len=%L)" e len))
+
+    if(s >= e then
+      nil
+    else
+      p = nthcdr(s lst)
+      acc = nil
+      idxCur = s
+      while(idxCur < e
+        acc = List->prepend(acc List->head(p))
+        p = List->tail(p)
+        idxCur = idxCur + 1
+      )
+      List->reverse(acc)
+    )
+  )
+)
+
+;------------------------------------------------------------------
+; zip(a b)
+;
+; Zip two lists into list of pairs (ai bi). Stops at shortest list.
+;
+; Arguments:
+;   a : list(any) - First list.
+;   b : list(any) - Second list.
+;
+; Returns:
+;   list(list(any any)) : Zipped pairs.
+;------------------------------------------------------------------
+List->zip = lambda((a b)
+  let((acc pa pb)
+    acc = nil
+    pa = a
+    pb = b
+    while(pa && pb
+      acc = List->prepend(acc list(List->head(pa) List->head(pb)))
+      pa = List->tail(pa)
+      pb = List->tail(pb)
+    )
+    List->reverse(acc)
+  )
+)
+
+;------------------------------------------------------------------
+; flatten(lst)
+;
+; Recursively flatten all nested lists.
+;
+; Arguments:
+;   lst : list(any) - A list of any depth.
+;
+; Returns:
+;   list(any) : Flattened list.
+;------------------------------------------------------------------
+List->flatten = lambda((lst)
+  let((acc helper)
+    acc = nil
+
+    helper = lambda((a)
+      foreach(x a
+        if(listp(x) then
+          helper(x)
+        else
+          acc = List->prepend(acc x)
+        )
+      )
+    )
+
+    helper(lst)
+    List->reverse(acc)
+  )
+)
+
+;------------------------------------------------------------------
+; range(start stop [step])
+;
+; Create a list of integers, modeled after Python's range().
+;
+; Signature:
+;   range(stop)
+;   range(start stop)
+;   range(start stop step)
+;
+; Arguments:
+;   start : int - Start value (inclusive). Default 0 when using range(stop).
+;   stop  : int - Stop value (exclusive).
+;   step  : int - Step (non-zero). Default 1.
+;
+; Returns:
+;   list(int) : Sequence.
+;------------------------------------------------------------------
+List->range = lambda((start @optional stop step)
+  let((lst cur)
+    when(!stop
+      stop = start
+      start = 0
+    )
+    step = if(!step then 1 else step)
+
+    unless(integerp(start) error("range: start must be an integer, got %L" start))
+    unless(integerp(stop) error("range: stop must be an integer, got %L" stop))
+    unless(integerp(step) && step != 0 error("range: step must be a non-zero integer, got %L" step))
+
+    lst = nil
+    cur = start
+
+    if(step > 0 then
+      while(cur < stop
+        lst = List->prepend(lst cur)
+        cur = cur + step
+      )
+    else
+      while(cur > stop
+        lst = List->prepend(lst cur)
+        cur = cur + step
+      )
+    )
+
+    List->reverse(lst)
+  )
+)
+
+boxRegister("List" List)

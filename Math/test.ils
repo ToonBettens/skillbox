@@ -1,0 +1,213 @@
+Math = boxImport("Math" ?reload t)
+
+;------------------------------------------------------------------
+; Predicates
+;------------------------------------------------------------------
+inf = Math->INF
+nan = Math->NAN
+
+assert(Math->isint(3))
+assert(!Math->isint(3.0))
+assert(!Math->isint(inf))
+assert(!Math->isint(nan))
+assert(!Math->isint(nil))
+
+assert(!Math->isfloat(3))
+assert(Math->isfloat(3.0))
+assert(Math->isfloat(inf))
+assert(Math->isfloat(nan))
+assert(!Math->isfloat(nil))
+
+assert(!Math->isnan(3))
+assert(!Math->isnan(3.0))
+assert(!Math->isnan(inf))
+assert(Math->isnan(nan))
+assert(!Math->isnan(nil))
+
+assert(!Math->isinf(3))
+assert(!Math->isinf(3.0))
+assert(Math->isinf(inf))
+assert(!Math->isinf(nan))
+assert(!Math->isinf(nil))
+
+assert(Math->isfinite(3))
+assert(Math->isfinite(3.0))
+assert(!Math->isfinite(inf))
+assert(!Math->isfinite(nan))
+assert(!Math->isfinite(nil))
+
+;------------------------------------------------------------------
+; isclose
+;------------------------------------------------------------------
+assert(Math->isclose(1.0 1.0) == t)
+assert(Math->isclose(1.0 1.0 ?rel_tol 0.0 ?abs_tol 0.0) == t)
+
+assert(Math->isclose(1.0 1.000000001 ?rel_tol 1e-12 ?abs_tol 1e-8) == t)
+assert(Math->isclose(1.0 1.0001 ?rel_tol 1e-12 ?abs_tol 1e-8) == nil)
+
+assert(Math->isclose(1000000.0 1000001.0 ?rel_tol 1e-5 ?abs_tol 0.0) == t)
+assert(Math->isclose(1000000.0 1000100.0 ?rel_tol 1e-7 ?abs_tol 0.0) == nil)
+
+assertError(Math->isclose(1.0 1.0 ?rel_tol -1e-9 ?abs_tol 0.0))
+assertError(Math->isclose(1.0 1.0 ?rel_tol 1e-9 ?abs_tol -1.0))
+
+;------------------------------------------------------------------
+; int/float
+;------------------------------------------------------------------
+assert(Math->int(3) == 3     && Math->isint(Math->int(3)))
+assert(Math->int(3.0) == 3   && Math->isint(Math->int(3.0)))
+assert(Math->int(3.9) == 3   && Math->isint(Math->int(3.9)))
+assert(Math->int(-3.0) == -3 && Math->isint(Math->int(-3.0)))
+assert(Math->int(-3.9) == -4 && Math->isint(Math->int(-3.9)))
+assert(Math->int("3") == 3   && Math->isint(Math->int("3")))
+assert(Math->int("3.0") == 3 && Math->isint(Math->int("3.0")))
+
+assert(Math->float(3) == 3.0     && Math->isfloat(Math->float(3)))
+assert(Math->float(3.0) == 3.0   && Math->isfloat(Math->float(3.0)))
+assert(Math->float(-3.0) == -3.0 && Math->isfloat(Math->float(-3.0)))
+assert(Math->float("3") == 3.0   && Math->isfloat(Math->float("3")))
+assert(Math->float("3.0") == 3.0 && Math->isfloat(Math->float("3.0")))
+
+assert(Math->float(Math->INF) == Math->INF && Math->isfloat(Math->float(Math->INF)))
+assert(Math->float(Math->NAN) == Math->NAN && Math->isfloat(Math->float(Math->NAN)))
+
+;------------------------------------------------------------------
+; round / floor / ceil / truncate
+;------------------------------------------------------------------
+assert(Math->round(1.4) == 1)
+assert(Math->round(1.5) == 2)
+assert(Math->round(-1.5) == -2)
+
+assert(Math->floor(1.9) == 1)
+assert(Math->floor(-1.2) == -2)
+
+assert(Math->ceil(1.1) == 2)
+assert(Math->ceil(-1.2) == -1)
+
+assert(Math->truncate(1.9) == 1)
+assert(Math->truncate(-1.2) == -1)
+
+;------------------------------------------------------------------
+; clamp / abs
+;------------------------------------------------------------------
+assert(Math->clamp(5 0 10) == 5)
+assert(Math->clamp(-1 0 10) == 0)
+assert(Math->clamp(99 0 10) == 10)
+assertError(Math->clamp(1 10 0))
+
+assert(Math->abs(0) == 0)
+assert(Math->abs(5) == 5)
+assert(Math->abs(-5) == 5)
+assert(Math->abs(-5.5) == 5.5)
+
+;------------------------------------------------------------------
+; sum / prod / min / max / mean / median
+;------------------------------------------------------------------
+ints = list(1 2 3 4)
+floats = list(1.0 2.0 3.0 4.0)
+mix = list(1 2.0 3 4.0)
+
+assert(Math->sum(ints) == 10   && Math->isint(Math->sum(ints)))
+assert(Math->sum(floats) == 10 && Math->isfloat(Math->sum(floats)))
+assert(Math->sum(mix) == 10    && Math->isfloat(Math->sum(mix)))
+assertError(Math->sum(nil))
+
+assert(Math->prod(ints) == 24 && Math->isint(Math->prod(ints)))
+assert(Math->prod(floats) == 24 && Math->isfloat(Math->prod(floats)))
+assert(Math->prod(mix) == 24 && Math->isfloat(Math->prod(mix)))
+assertError(Math->prod(nil))
+
+assert(Math->min(ints) == 1 && Math->isint(Math->min(ints)))
+assert(Math->min(floats) == 1 && Math->isfloat(Math->min(floats)))
+assert(Math->min(mix) == 1 && Math->isfloat(Math->min(mix)))
+assertError(Math->min(nil))
+
+assert(Math->max(ints) == 4 && Math->isint(Math->max(ints)))
+assert(Math->max(floats) == 4 && Math->isfloat(Math->max(floats)))
+assert(Math->max(mix) == 4 && Math->isfloat(Math->max(mix)))
+assertError(Math->max(nil))
+
+assert(Math->mean(ints) == 2.5)
+assertError(Math->mean(nil))
+
+assert(Math->median(list(3 1 2)) == 2)
+assert(Math->median(list(1 2 3 4)) == 2.5)
+assertError(Math->median(nil))
+
+;------------------------------------------------------------------
+; div / quotient / mod
+;------------------------------------------------------------------
+assert(Math->div(3 2) == 1.5)
+assert(Math->div(-3 2) == -1.5)
+assertError(Math->div(1 0))
+
+assert(Math->quotient(7 3) == 2)
+assert(Math->quotient(-7 3) == -2)
+assertError(Math->quotient(7 0))
+assertError(Math->quotient(7.0 3))
+
+assert(Math->mod(7 5) == 2)
+assert(Math->mod(-1 5) == 4)
+assert(Math->mod(-6 5) == 4)
+assertError(Math->mod(1 0))
+assertError(Math->mod(1 -5))
+assertError(Math->mod(1.0 5))
+
+;------------------------------------------------------------------
+; pow / exp / log
+;------------------------------------------------------------------
+assert(Math->pow(2 10) == 1024)
+assert(Math->exp(0) == 1)
+
+; log inverse sanity (use isclose to avoid FP noise)
+assert(Math->isclose(Math->log(Math->exp(2.0)) 2.0 ?rel_tol 1e-9 ?abs_tol 1e-9) == t)
+assert(Math->isclose(Math->log(8.0 2.0) 3.0 ?rel_tol 1e-9 ?abs_tol 1e-9) == t)
+
+;------------------------------------------------------------------
+; gcd / lcm
+;------------------------------------------------------------------
+assert(Math->gcd(0 0) == 0)
+assert(Math->gcd(54 24) == 6)
+assert(Math->gcd(-54 24) == 6)
+assertError(Math->gcd(1.2 3))
+
+assert(Math->lcm(0 10) == 0)
+assert(Math->lcm(6 8) == 24)
+assert(Math->lcm(-6 8) == 24)
+assertError(Math->lcm(2 3.0))
+
+; gcd/lcm relation for non-zero values: gcd(a,b)*lcm(a,b)=abs(a*b)
+a = 12
+b = 18
+assert(Math->gcd(a b) * Math->lcm(a b) == abs(a * b))
+
+;------------------------------------------------------------------
+; factorial / perm / comb
+;------------------------------------------------------------------
+assert(Math->factorial(0) == 1)
+assert(Math->factorial(1) == 1)
+assert(Math->factorial(5) == 120)
+assertError(Math->factorial(-1))
+assertError(Math->factorial(1.0))
+
+assert(Math->perm(5 0) == 1)
+assert(Math->perm(5 2) == 20)
+assert(Math->perm(5 5) == 120)
+assert(Math->perm(5 6) == 0)
+assertError(Math->perm(-1 2))
+assertError(Math->perm(5 -1))
+
+assert(Math->comb(5 0) == 1)
+assert(Math->comb(5 1) == 5)
+assert(Math->comb(5 2) == 10)
+assert(Math->comb(5 5) == 1)
+assert(Math->comb(5 6) == 0)
+assertError(Math->comb(-1 2))
+assertError(Math->comb(5 -1))
+
+; simple identity: C(n,1)=n and C(n,n-1)=n
+assert(Math->comb(10 1) == 10)
+assert(Math->comb(10 9) == 10)
+
+; identity: P(n,k) = C(n,k) * k!
+assert(Math->perm(8 3) == Math->comb(8 3) * Math->factorial(3))

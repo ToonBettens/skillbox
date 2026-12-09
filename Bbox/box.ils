@@ -1,0 +1,525 @@
+let((Bbox)
+
+Bbox = list(nil)
+
+;------------------------------------------------------------------
+; left(bbox)
+;
+; Get the minimum X coordinate of a bbox.
+;
+; Arguments:
+;   bbox : bbox - Bounding box.
+;
+; Returns:
+;   number : Minimum X coordinate.
+;------------------------------------------------------------------
+Bbox->left = lambda((bbox)
+  caar(bbox)
+)
+
+;------------------------------------------------------------------
+; bottom(bbox)
+;
+; Get the minimum Y coordinate of a bbox.
+;
+; Arguments:
+;   bbox : bbox - Bounding box.
+;
+; Returns:
+;   number : Minimum Y coordinate.
+;------------------------------------------------------------------
+Bbox->bottom = lambda((bbox)
+  cadar(bbox)
+)
+
+;------------------------------------------------------------------
+; right(bbox)
+;
+; Get the maximum X coordinate of a bbox.
+;
+; Arguments:
+;   bbox : bbox - Bounding box.
+;
+; Returns:
+;   number : Maximum X coordinate.
+;------------------------------------------------------------------
+Bbox->right = lambda((bbox)
+  caadr(bbox)
+)
+
+;------------------------------------------------------------------
+; top(bbox)
+;
+; Get the maximum Y coordinate of a bbox.
+;
+; Arguments:
+;   bbox : bbox - Bounding box.
+;
+; Returns:
+;   number : Maximum Y coordinate.
+;------------------------------------------------------------------
+Bbox->top = lambda((bbox)
+  cadadr(bbox)
+)
+
+;------------------------------------------------------------------
+; ll(bbox)
+;
+; Get the lower-left point of a bbox.
+;
+; Arguments:
+;   bbox : bbox - Bounding box.
+;
+; Returns:
+;   point : Lower-left point.
+;------------------------------------------------------------------
+Bbox->ll = lambda((bbox)
+  car(bbox)
+)
+
+;------------------------------------------------------------------
+; lr(bbox)
+;
+; Get the lower-right point of a bbox.
+;
+; Arguments:
+;   bbox : bbox - Bounding box.
+;
+; Returns:
+;   point : Lower-right point.
+;------------------------------------------------------------------
+Bbox->lr = lambda((bbox)
+  Bbox->right(bbox):Bbox->bottom(bbox)
+)
+
+;------------------------------------------------------------------
+; ul(bbox)
+;
+; Get the upper-left point of a bbox.
+;
+; Arguments:
+;   bbox : bbox - Bounding box.
+;
+; Returns:
+;   point : Upper-left point.
+;------------------------------------------------------------------
+Bbox->ul = lambda((bbox)
+  Bbox->left(bbox):Bbox->top(bbox)
+)
+
+;------------------------------------------------------------------
+; ur(bbox)
+;
+; Get the upper-right point of a bbox.
+;
+; Arguments:
+;   bbox : bbox - Bounding box.
+;
+; Returns:
+;   point : Upper-right point.
+;------------------------------------------------------------------
+Bbox->ur = lambda((bbox)
+  cadr(bbox)
+)
+
+;------------------------------------------------------------------
+; center(bbox)
+;
+; Get the center point of a bbox.
+;
+; Arguments:
+;   bbox : bbox - Bounding box.
+;
+; Returns:
+;   point : Center point.
+;------------------------------------------------------------------
+Bbox->center = lambda((bbox)
+  let((cx cy)
+    cx = (Bbox->left(bbox) + Bbox->right(bbox)) / 2.0
+    cy = (Bbox->bottom(bbox) + Bbox->top(bbox)) / 2.0
+    cx:cy
+  )
+)
+
+;------------------------------------------------------------------
+; width(bbox)
+;
+; Get the width of a bbox.
+;
+; Arguments:
+;   bbox : bbox - Bounding box.
+;
+; Returns:
+;   number : Width (right - left).
+;------------------------------------------------------------------
+Bbox->width = lambda((bbox)
+  Bbox->right(bbox) - Bbox->left(bbox)
+)
+
+;------------------------------------------------------------------
+; height(bbox)
+;
+; Get the height of a bbox.
+;
+; Arguments:
+;   bbox : bbox - Bounding box.
+;
+; Returns:
+;   number : Height (top - bottom).
+;------------------------------------------------------------------
+Bbox->height = lambda((bbox)
+  Bbox->top(bbox) - Bbox->bottom(bbox)
+)
+
+;------------------------------------------------------------------
+; area(bbox)
+;
+; Compute the area of a bounding box.
+;
+; Arguments:
+;   bbox : bbox - Bounding box.
+;
+; Returns:
+;   number : Area of the bounding box.
+;------------------------------------------------------------------
+Bbox->area = lambda((bbox)
+  Bbox->width(bbox) * Bbox->height(bbox)
+)
+
+;------------------------------------------------------------------
+; fromCorners(p1 p2)
+;
+; Create a bbox from two non-adjacent corner points.
+; This function is usefull for "normalizing" a bbox through operations.
+; If through some operation an edge moves past the opposite edge,
+; this function will "flip" the corners and still return a valid bbox.
+;
+; Arguments:
+;   p1 : point - First corner.
+;   p2 : point - Second corner.
+;
+; Returns:
+;   bbox : Bounding box.
+;------------------------------------------------------------------
+Bbox->fromCorners = lambda((p1 p2)
+  let((x1 y1 x2 y2 llx lly urx ury)
+    x1 = xCoord(p1)
+    y1 = yCoord(p1)
+    x2 = xCoord(p2)
+    y2 = yCoord(p2)
+
+    llx = min(x1 x2)
+    lly = min(y1 y2)
+    urx = max(x1 x2)
+    ury = max(y1 y2)
+
+    list(llx:lly urx:ury)
+  )
+)
+
+;------------------------------------------------------------------
+; fromEdges(left bottom right top)
+;
+; Create a bbox from edge coordinates.
+;
+; Arguments:
+;   left   : number - Left-side (min X).
+;   bottom : number - Bottom-side (min Y).
+;   right  : number - Right-side (max X).
+;   top    : number - Top-side (max Y).
+;
+; Returns:
+;   bbox : Bounding box.
+;------------------------------------------------------------------
+Bbox->fromEdges = lambda((left bottom right top)
+  list(left:bottom right:top)
+)
+
+;------------------------------------------------------------------
+; fromPoint(point width height [?ref 'center])
+;
+; Create a bbox from a reference point, width and height.
+;
+; Arguments:
+;   point  : point  - Reference point.
+;   width  : number - Width (>= 0).
+;   height : number - Height (>= 0).
+;   ref    : symbol - Anchor point. One of: 'center 'll 'ul 'lr 'ur.
+;
+; Returns:
+;   bbox : Bounding box.
+;------------------------------------------------------------------
+Bbox->fromPoint = lambda((point width height @key (ref 'center))
+  let((x y ll ur)
+    x = xCoord(point)
+    y = yCoord(point)
+
+    when(width < 0 || height < 0
+      error("fromPoint: width/height must be >= 0, got %L %L" width height)
+    )
+
+    cond(
+      (ref == 'center
+        ll = list(x - width/2.0  y - height/2.0)
+        ur = list(x + width/2.0  y + height/2.0)
+      )
+      (ref == 'll
+        ll = list(x y)
+        ur = list(x + width y + height)
+      )
+      (ref == 'ul
+        ll = list(x y - height)
+        ur = list(x + width y)
+      )
+      (ref == 'lr
+        ll = list(x - width y)
+        ur = list(x y + height)
+      )
+      (ref == 'ur
+        ll = list(x - width y - height)
+        ur = list(x y)
+      )
+      (t
+        error("fromPoint: unknown ?ref %L (use 'center 'll 'ul 'lr 'ur)" ref)
+      )
+    )
+
+    Bbox->fromCorners(ll ur)
+  )
+)
+
+;------------------------------------------------------------------
+; fromObjects(objs)
+;
+; Compute a bbox enclosing db objects (shapes/instances) or any
+; objects for which you can obtain a bbox via obj->bBox.
+;
+; Arguments:
+;   objs : list(any) - List of objects.
+;
+; Returns:
+;   bbox|nil : Enclosing bbox, or nil if objs is nil/empty.
+;------------------------------------------------------------------
+Bbox->fromObjects = lambda((objs)
+  let((o b acc)
+    if(null(objs) then
+      nil
+    else
+      o = car(objs)
+
+      unless(o && o->bBox
+        error("fromObjects: object has no bBox (or bBox is nil): %L" o)
+      )
+      acc = o->bBox
+
+      foreach(o cdr(objs)
+        unless(o && o->bBox
+          error("fromObjects: object has no bBox (or bBox is nil): %L" o)
+        )
+        b = o->bBox
+        acc = Bbox->union(list(acc b))
+      )
+
+      acc
+    )
+  )
+)
+
+;------------------------------------------------------------------
+; union(bboxes)
+;
+; Return the bbox enclosing all input bboxes.
+;
+; Arguments:
+;   bboxes : list(bbox) - List of bounding boxes.
+;
+; Returns:
+;   bbox|nil : Union bbox, or nil if bboxes is nil/empty.
+;------------------------------------------------------------------
+Bbox->union = lambda((bboxes)
+  let((left bottom right top)
+    if(null(bboxes) then
+      nil
+    else
+      left = apply('min foreach(mapcar b bboxes Bbox->left(b)))
+      bottom = apply('min foreach(mapcar b bboxes Bbox->bottom(b)))
+      right = apply('max foreach(mapcar b bboxes Bbox->right(b)))
+      top = apply('max foreach(mapcar b bboxes Bbox->top(b)))
+
+      Bbox->fromEdges(left bottom right top)
+    )
+  )
+)
+
+;------------------------------------------------------------------
+; intersect(bboxes)
+;
+; Return the intersection of all input bboxes.
+;
+; Arguments:
+;   bboxes : list(bbox) - List of bounding boxes.
+;
+; Returns:
+;   bbox|nil : Intersection bbox, or nil if empty/disjoint or input empty.
+;------------------------------------------------------------------
+Bbox->intersect = lambda((bboxes)
+  let((left bottom right top)
+    if(null(bboxes) then
+      nil
+    else
+      left = apply('max foreach(mapcar b bboxes Bbox->left(b)))
+      bottom = apply('max foreach(mapcar b bboxes Bbox->bottom(b)))
+      right = apply('min foreach(mapcar b bboxes Bbox->right(b)))
+      top = apply('min foreach(mapcar b bboxes Bbox->top(b)))
+
+      if(left < right && bottom < top then
+        Bbox->fromEdges(left bottom right top)
+      else
+        nil
+      )
+    )
+  )
+)
+
+;------------------------------------------------------------------
+; expand(bbox scale ref)
+;
+; Expand or shrink a bbox by a scale factor around a reference point.
+;
+; Arguments:
+;   bbox   : bbox   - Bounding box.
+;   scale  : number - Scale factor applied to width and height.
+;                     scale > 1 expands, 0 < scale < 1 shrinks.
+;   ref : symbol - Anchor point. One of: 'center 'll 'ul 'lr 'ur.
+;
+; Returns:
+;   bbox : bbox - Scaled bbox (normalized).
+;------------------------------------------------------------------
+Bbox->expand = lambda((bbox scale ref)
+  let((w h p)
+    unless(numberp(scale) && scale > 0
+      error("expand: scale must be a number > 0, got %L" scale)
+    )
+
+    w = Bbox->width(bbox)  * scale
+    h = Bbox->height(bbox) * scale
+
+    p = cond(
+      (ref == 'center Bbox->center(bbox))
+      (ref == 'll     Bbox->ll(bbox))
+      (ref == 'ul     Bbox->ul(bbox))
+      (ref == 'lr     Bbox->lr(bbox))
+      (ref == 'ur     Bbox->ur(bbox))
+      (t error("expand: unknown ?ref %L (use 'center 'll 'ul 'lr 'ur)" ref))
+    )
+
+    Bbox->fromPoint(p w h ?ref ref)
+  )
+)
+
+;------------------------------------------------------------------
+; stretch(bbox amount edge)
+;
+; Stretch a edge of a bbox.
+;
+; Arguments:
+;   bbox   : bbox   - Bounding box.
+;   amount : number - Distance to move the edge. Positive moves outwards, negatives moves inwards.
+;   edge   : symbol - edge to be stretched. One of: 'left 'bottom 'right 'top.
+;
+; Returns:
+;   bbox : Stretched bbox.
+;------------------------------------------------------------------
+Bbox->stretch = lambda((bbox amount edge)
+  let((ll ur x1 y1 x2 y2)
+    ll = Bbox->ll(bbox)
+    ur = Bbox->ur(bbox)
+
+    x1 = xCoord(ll)
+    y1 = yCoord(ll)
+    x2 = xCoord(ur)
+    y2 = yCoord(ur)
+
+    cond(
+      (edge == 'left x1 = x1 - amount)
+      (edge == 'bottom y1 = y1 - amount)
+      (edge == 'right x2 = x2 + amount)
+      (edge == 'top y2 = y2 + amount)
+      (t error("stretch: unknown edge %L (use 'left 'bottom 'right 'top)" edge))
+    )
+
+    Bbox->fromCorners(x1:y1 x2:y2)
+  )
+)
+;------------------------------------------------------------------
+; translate(bbox [?dx 0] [?dy 0])
+;
+; Translate a bbox by dx/dy.
+;
+; Arguments:
+;   bbox : bbox   - Bounding box.
+;   dx   : number - X offset.
+;   dy   : number - Y offset.
+;
+; Returns:
+;   bbox : Translated bbox.
+;------------------------------------------------------------------
+Bbox->translate = lambda((bbox @key (dx 0) (dy 0))
+  Bbox->fromEdges(
+    Bbox->left(bbox) + dx
+    Bbox->bottom(bbox) + dy
+    Bbox->right(bbox) + dx
+    Bbox->top(bbox) + dy
+  )
+)
+
+;------------------------------------------------------------------
+; translateTo(bbox point [?ref 'center])
+;
+; Translate bbox so that a reference point on the bbox coincides with point.
+;
+; Arguments:
+;   bbox  : bbox  - Bounding box as list(ll ur).
+;   point : point - Destination point.
+;   ?ref : symbol - Reference point on bbox to align. One of: 'center 'll 'ul 'lr 'ur.
+;
+; Returns:
+;   bbox : Translated bbox.
+;------------------------------------------------------------------
+Bbox->translateTo = lambda((bbox point @key (ref 'center))
+  Bbox->fromPoint(point Bbox->width(bbox) Bbox->height(bbox) ?ref ref)
+)
+
+;------------------------------------------------------------------
+; transpose(bbox [?ref 'center])
+;
+; Swap bbox width and height around a reference point.
+;
+; Arguments:
+;   bbox : bbox   - Bounding box
+;   ref  : symbol - Anchor point. One of: 'center 'll 'ul 'lr 'ur [default: 'center].
+;
+; Returns:
+;   bbox : Bounding box with width/height swapped.
+;------------------------------------------------------------------
+Bbox->transpose = lambda((bbox @key (ref 'center))
+  let((w h p)
+    w = Bbox->right(bbox) - Bbox->left(bbox)
+    h = Bbox->top(bbox) - Bbox->bottom(bbox)
+
+    p = cond(
+      (ref == 'center Bbox->center(bbox))
+      (ref == 'll     Bbox->ll(bbox))
+      (ref == 'ul     Bbox->ul(bbox))
+      (ref == 'lr     Bbox->lr(bbox))
+      (ref == 'ur     Bbox->ur(bbox))
+      (t error("transpose: unknown ?ref %L (use 'center 'll 'ul 'lr 'ur)" ref))
+    )
+
+    Bbox->fromPoint(p h w ?ref ref)
+  )
+)
+
+boxRegister("Bbox" Bbox)
+
+)

@@ -1,0 +1,424 @@
+List = boxImport("List")
+Bbox = boxImport("Bbox")
+Math = boxImport("Math")
+
+Layout = list(nil)
+
+;------------------------------------------------------------------
+; Layout->snapshot(cv [bbox])
+;
+; Take a "snapshot" of toplevel objects overlapping a region in a cellView.
+;
+; Arguments:
+;   cv   : dbId - CellView to query.
+;   bbox : bbox - Bounding box to query (default cv->bBox).
+;
+; Returns:
+;   list(dbId) - List of objects.
+;------------------------------------------------------------------
+Layout->snapshot = lambda((cv @optional (bbox nil))
+  when(!bbox bbox=cv->bBox)
+  dbGetOverlaps(cv bbox)
+)
+
+;------------------------------------------------------------------
+; Layout->flatten(obj)
+;
+; Flatten an object.
+;
+; Arguments:
+;   obj : objId - Object to flatten.
+;
+; Returns:
+;   t|nil - t if flattening was successful, else nil.
+;------------------------------------------------------------------
+_flattenViasWithoutMetal = lambda((viaObj)
+  let((cv bbox cutLayer preObjs newObjs metals)
+    cv = viaObj->cellView
+    bbox = viaObj->bBox
+    cutLayer = dbGetViaLayer(viaObj "cutLayer")
+    preObjs = Layout->snapshot(cv bbox)
+    dbFlattenInst2(viaObj 1)
+    newObjs = List->difference(Layout->snapshot(cv bbox) preObjs)
+    metals = List->filter(newObjs lambda((x) x->layerName != cutLayer))
+    foreach(m metals dbDeleteObject(m))
+  )
+)
+
+Layout->flatten = lambda((obj)
+  case(obj->objType
+    ("figGroup" dbDeleteObject(obj))
+    (("inst" "mosaic") dbFlattenInst(obj 1 t))
+    ("stdVia" _flattenViasWithoutMetal(obj))
+    (t nil)
+  )
+  t
+)
+
+;------------------------------------------------------------------
+; Layout->createPin(cv text lpp bbox [?just "centerCenter"] [?orient "R0"] [?font "stick"] [?height 1.0])
+;
+; Create a simple pin representation: a rectangle + a label.
+;
+; Arguments:
+;   cv     : dbId  - CellView database ID where pin objects will be created.
+;   text   : str   - Label text for the pin.
+;   lpp    : lpp   - Layer/purpose pair for both rectangle and label.
+;   bbox   : bbox  - Bounding box of the pin rectangle.
+;   just   : str   - Label justification (default "centerCenter").
+;   orient : str   - Label orientation (default "R0").
+;   font   : str   - Label font (default "stick").
+;   height : num   - Label height (default 1.0).
+;
+; Returns:
+;   list(dbId) - (rect label)
+;------------------------------------------------------------------
+Layout->createPin = lambda((cv label lpp bbox @key (just "centerCenter") (orient "R0") (font "stick") (height 1))
+  let((rect)
+    rect = dbCreateRect(cv lpp bbox)
+    label = dbCreateLabel(cv lpp Bbox->center(bbox) label just orient font height)
+    list(rect label)
+  )
+)
+
+;------------------------------------------------------------------
+; Layout->createArray(cv shape numX numY spaceX spaceY)
+;
+; Create an array of copies of a given shape in a cellView.
+;
+; Arguments:
+;   cv     : dbId   - Target cellView.
+;   shape  : dbId   - Shape dbId to copy (e.g. rect/path/polygon/...).
+;   numX   : int    - Number of columns in X direction (>= 1).
+;   numY   : int    - Number of rows in Y direction (>= 1).
+;   pitchX : number - Pitch in X direction (>= 0).
+;   pitchY : number - Pitch in Y direction (>= 0).
+;
+; Returns:
+;   list(dbId) - List of newly created shape dbIds (including the original),
+;                in row-major order. Returns nil if nothing was created.
+;------------------------------------------------------------------
+Layout->createArray = lambda((cv shape numX numY pitchX pitchY)
+  let((shapes y x dx dy xf new)
+    unless(Math->isint(numX) && Math->isint(numY) && numX >= 1 && numY >= 1
+      error("Layout->createArray: numX/numY must be integers >= 1, got %L %L" numX numY)
+    )
+    unless(Math->isnumber(pitchX) && Math->isnumber(pitchY) && pitchX >= 0 && pitchY >= 0
+      error("Layout->createArray: pitchX/pitchY must be numbers >= 0, got %L %L" pitchX pitchY)
+    )
+
+    shapes = list(shape)
+    y = 0
+    while(y < numY
+      x = 0
+      while(x < numX
+        when(!(x == 0 && y == 0)
+          dx = x * pitchX
+          dy = y * pitchY
+          xf = list(dx:dy "R0" 1)
+
+          new = dbCopyShape(shape cv xf)
+          when(new
+            shapes = List->prepend(shapes new)
+          )
+        )
+        x = x + 1
+      )
+      y = y + 1
+    )
+
+    List->reverse(shapes)
+  )
+)
+
+;------------------------------------------------------------------
+; Layout->createViaArray(cv lpp bbox sizeX sizeY spaceX spaceY [?padX 0.0] [?padY 0.0])
+;
+; Create an array of identical via shapes centered inside a bounding box, with
+; independent X/Y cut sizes, spacings, and optional padding from the BBox
+; edges.
+;
+; Arguments:
+;   cv     : dbId   - Target cellView where vias will be created.
+;   lpp    : lpp    - Layer/purpose pair for the via shapes.
+;   bbox   : bbox   - Bounding box defining available area.
+;   sizeX  : number - Via cut width in X (> 0).
+;   sizeY  : number - Via cut height in Y (> 0).
+;   spaceX : number - Spacing between cuts along X (>= 0).
+;   spaceY : number - Spacing between cuts along Y (>= 0).
+;   padX   : number - Padding from left/right bbox edges (>= 0).
+;   padY   : number - Padding from bottom/top bbox edges (>= 0).
+;
+; Returns:
+;   list(dbId) - List of via shapes, nil if nothing fits.
+;------------------------------------------------------------------
+Layout->createViaArray = lambda((cv lpp bbox sizeX sizeY spaceX spaceY @key (padX 0.0) (padY 0.0))
+  let((boxW boxH pitchX pitchY numX numY arrayW arrayH startX startY shape)
+   unless(Math->isnumber(sizeX) && Math->isnumber(sizeY) && sizeX > 0 && sizeY > 0
+      error("ViaArray->createViaArray: sizeX/sizeY must be numbers > 0, got %L %L" sizeX sizeY)
+    )
+    unless(Math->isnumber(spaceX) && Math->isnumber(spaceY) && spaceX >= 0 && spaceY >= 0
+      error("ViaArray->createViaArray: spaceX/spaceY must be numbers >= 0, got %L %L" spaceX spaceY)
+    )
+    unless(Math->isnumber(padX) && Math->isnumber(padY) && padX >= 0 && padY >= 0
+      error("ViaArray->createViaArray: padX/padY must be numbers >= 0, got %L %L" padX padY)
+    )
+
+    boxW = Bbox->width(bbox) - 2*padX
+    boxH = Bbox->height(bbox) - 2*padY
+
+    pitchX = sizeX + spaceX
+    pitchY = sizeY + spaceY
+
+    numX = Math->floor(Math->div(boxW + spaceX pitchX))
+    numY = Math->floor(Math->div(boxH + spaceY pitchY))
+
+    if(numX >= 1 && numY >= 1 then
+      arrayW = (numX * sizeX) + ((numX - 1) * spaceX)
+      arrayH = (numY * sizeY) + ((numY - 1) * spaceY)
+
+      startX = Bbox->left(bbox) + padX + Math->div((boxW - arrayW) 2)
+      startY = Bbox->bottom(bbox) + padY + Math->div((boxH - arrayH) 2)
+
+      shape = dbCreateRect(cv lpp Bbox->fromPoint(startX:startY sizeX sizeY ?ref 'll))
+      Layout->createArray(cv shape numX numY pitchX pitchY)
+    else
+      nil
+    )
+  )
+)
+
+;------------------------------------------------------------------
+; Layout->createViaAuto(cv point [?techlib nil] [?cst "virtuosoDefaultSetup"] [?viaDefs nil] [?userOpts nil])
+;
+; Automatically places a DRC-correct via or via-stack at a specific point.
+;
+; Arguments:
+;   cv       : dbId         - Target cellView where vias will be created.
+;   point    : point        - Coordinate (x:y) for via placement.
+;   techlib  : string       - Name of the technology library. If nil, uses the tech library attached to the provided cellview.
+;   cst      : string       - Name of the constraint group in the technology library (default  "virtuosoDefaultSetup").
+;   viaDefs  : list(viaDef) - List of via definition names to use for via-placement. If nil, uses all valid transitions defined in the constraintGroup.
+;   userOpts : viaOptions   - Pre-configured viaOptions object. If provided, bypasses techlib/cst lookup but is still filtered by viaDefs.
+;
+; Returns:
+;   list(dbId) - List of via shapes, nil if nothing fits.
+;------------------------------------------------------------------
+Layout->createViaAuto = lambda((cv point @key (techlib nil) (cst "virtuosoDefaultSetup") (viaDefs nil) (userOpts nil))
+  let((viaOpts tf transitions)
+    if(userOpts then
+      viaOpts = userOpts
+    else
+      tf = if(techlib techGetTechFile(ddGetObj(techlib)) techGetTechFile(cv))
+      viaOpts = viaGetViaOptions(cstFindConstraintGroupIn(tf cst))
+    )
+
+    viaOpts~>automatic~>printStatisticsReport=nil
+    viaOpts~>automatic~>printStatisticsReportByStackDepth=nil
+
+    when(viaDefs
+      transitions = viaOpts~>constraintGroupSetup~>transitions
+      transitions~>transitionEnabled = nil
+      foreach(trans transitions
+        when(member(trans~>viaDef viaDefs)
+          trans~>transitionEnabled = t
+        )
+      )
+    )
+
+    viaGenerateViasAtPoint(cv point viaOpts ?stopLevel 32)
+  )
+)
+
+;%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+; NUDGE (bindkeys Ctrl+arrows)
+;%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+;------------------------------------------------------------------
+; Layout->niceStep(raw unit)
+;
+; Round a distance down to a "nice" step: unit * {1,2,5} * 10^n.
+; Always a whole number of units, so a step never drifts off the grid.
+;
+; Arguments:
+;   raw  : number - Wanted distance (user units).
+;   unit : number - Grid unit (> 0), e.g. the snap spacing.
+;
+; Returns:
+;   number - The largest nice step <= raw, at least one unit.
+;------------------------------------------------------------------
+Layout->niceStep = lambda((raw unit)
+  let((n best k)
+    n = max(1 round(raw / unit))
+    best = 1
+    k = 1
+    while(k <= n
+      foreach(m '(1 2 5) when(k * m <= n best = k * m))
+      k = k * 10
+    )
+    best * unit
+  )
+)
+
+;------------------------------------------------------------------
+; Layout->nudgeFigs(figs delta)
+;
+; Move figures by an exact distance. A partially selected figure (an
+; edge or vertex selected) is stretched instead: only the selected
+; points move. No snapping, so the distance is exact.
+;
+; Arguments:
+;   figs  : list(dbId) - Figures to move.
+;   delta : list(x y)  - Distance in user units.
+;
+; Returns:
+;   int - Number of figures that moved or stretched.
+;------------------------------------------------------------------
+Layout->nudgeFigs = lambda((figs delta)
+  let((n pts)
+    n = 0
+    foreach(f figs
+      ; selected points; nil when not (partially) selected or no window
+      pts = car(errset(geGetSelSetFigPoint(f)))
+      when(if(pts && memq(nil pts) && memq(t pts)
+            leStretchFig(f delta pts)
+            dbMoveFig(f nil list(delta "R0")))
+        n = n + 1
+      )
+    )
+    n
+  )
+)
+
+;------------------------------------------------------------------
+; Layout->nudge(nx ny [?zoom nil] [?win nil])
+;
+; Nudge the selection of a layout window by an exact distance:
+;   - default: one snap spacing (the window's X/Y snap spacing, as in the
+;     display options: xSnapSpacing for left/right, ySnapSpacing for up/down)
+;   - ?zoom t: a bigger step tied to the zoom, about 10 screen pixels,
+;     rounded to 1, 2 or 5 x a power of ten snap spacings.
+; Only when no command runs. Prints the step in the CIW; one undo per nudge.
+;
+; Arguments:
+;   nx, ny : int     - Direction: -1, 0 or 1 each.
+;   zoom   : boolean - t: the zoom-tied step instead of one snap spacing.
+;   win    : window  - Layout window (default: current window).
+;
+; Returns:
+;   int - Number of figures moved, nil when nothing was done.
+;------------------------------------------------------------------
+Layout->nudge = lambda((nx ny @key (zoom nil) (win nil))
+  let((key unit view scr upp step n dir)
+    unless(win win = hiGetCurrentWindow())
+    cond(
+      (!win || !geGetEditCellView(win) nil)
+      (hiInEnterFun(win) printf("nudge: finish or cancel the command first\n") nil)
+      (!geGetSelSet(win) printf("nudge: nothing selected\n") nil)
+      (t
+        key = if(nx != 0 "xSnapSpacing" "ySnapSpacing")
+        unit = car(errset(get(win concat(key))))
+        unless(numberp(unit) && unit > 0 unit = envGetVal("layout" key))
+        unless(numberp(unit) && unit > 0 unit = 0.001)
+        step = unit
+        when(zoom
+          view = hiGetViewBBox(win)
+          scr = hiGetAbsWindowScreenBBox(win)
+          upp = (caadr(view) - caar(view)) / max(1 (caadr(scr) - caar(scr)))
+          step = Layout->niceStep(10 * upp unit)
+        )
+        n = Layout->nudgeFigs(geGetSelSet(win) list(nx * step ny * step))
+        dir = cond((nx > 0 "right") (nx < 0 "left") (ny > 0 "up") (t "down"))
+        printf("nudge: %g um %s, %d figure%s\n" step dir n if(n == 1 "" "s"))
+        n
+      )
+    )
+  )
+)
+
+;------------------------------------------------------------------
+; Layout->startWithoutInfix(cmd)
+;
+; Start a command that waits for its first click, while infix stays on
+; for all other keys (bindkeys of R, N). Cancels the command running in
+; the current window, then queues "infix off for a moment + cmd".
+; Why the queue: a command started from a key replaces a running one
+; only when the key's string is just that call. Anything around it
+; (an infix switch, a wrapper function) stacks the new command on the
+; running one instead ("exceeds nestability limit of 5"). The queue
+; runs once no command is active, so nothing can stack.
+; A queued command alone still gets the infix point, hence the switch.
+; Self-contained: needs no setting. With infix off (env ui infix nil)
+; the switch changes nothing, and the cancel + queue still keeps
+; commands from stacking.
+;
+; Arguments:
+;   cmd : string - SKILL that starts the command, e.g. "leHiCreateRect()".
+;
+; Returns:
+;   t
+;------------------------------------------------------------------
+_infixSaved = 'none   ; infix value to restore; 'none: no restore pending
+
+; Restore infix (timer of _suspendInfix).
+procedure(_restoreInfix()
+  let((ciw)
+    ciw = hiGetCIWindow()
+    unless(_infixSaved == 'none
+      ciw->infix = _infixSaved
+      _infixSaved = 'none
+    )
+    t
+  )
+)
+
+; Infix off for 0.3 s: infix is only read when a command starts.
+; Repeated calls before the restore keep the first saved value.
+procedure(_suspendInfix()
+  let((ciw)
+    ciw = hiGetCIWindow()
+    when(_infixSaved == 'none
+      _infixSaved = ciw->infix
+      hiRegTimer("_restoreInfix()" 3)
+    )
+    ciw->infix = nil
+    t
+  )
+)
+
+Layout->startWithoutInfix = lambda((cmd)
+  let((win)
+    win = hiGetCurrentWindow()
+    when(win && hiInEnterFun(win) cancelEnterFun())
+    hiEnqueueCmd(strcat("_suspendInfix() " cmd))
+    t
+  )
+)
+
+;------------------------------------------------------------------
+; Layout->stepWireWidth(n)
+;
+; During Create Wire: change the wire width in its form (le0WireForm)
+; by n steps of 2 snap units (both edges stay on the grid).
+;
+; Arguments:
+;   n : int - Steps, negative to make it thinner.
+;
+; Returns:
+;   number - The new width, nil when no wire form is open.
+;------------------------------------------------------------------
+Layout->stepWireWidth = lambda((n)
+  let((field unit w)
+    field = boundp('le0WireForm) && le0WireForm && le0WireForm->wireWidth
+    when(field
+      unit = envGetVal("layout" "xSnapSpacing")
+      unless(numberp(unit) && unit > 0 unit = 0.001)
+      w = max(2 * unit field->value + n * 2 * unit)
+      field->value = w
+      printf("wire width: %g um\n" w)
+      w
+    )
+  )
+)
+
+boxRegister("Layout" Layout)
