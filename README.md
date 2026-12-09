@@ -1,8 +1,23 @@
 # skillbox
 
-A SKILL++ library for Cadence Virtuoso. Functions are grouped in **boxes**: each box is
-one object holding related functions, called as `Box->fn(...)`. PDK-independent;
-developed and tested with IC25.1.
+A small package system for SKILL++ in Cadence Virtuoso, with a set of packages ("boxes")
+for lists, math, bounding boxes and layout editing. PDK-independent; developed and tested
+with IC25.1.
+
+## Why boxes
+
+SKILL has a single global namespace: every `procedure` and every variable set outside a
+`let` is visible to all code in the session, your own, the PDK's and Cadence's. Libraries
+usually cope with long name prefixes, and a name clash silently replaces the other
+definition.
+
+A box is a package: one object (a disembodied property list) whose properties are its
+functions, called as `Box->fn(...)`. Its functions stay inside the box, so they can have
+short, plain names (`Layout->createPin`, `List->filter`) without clashing with anything.
+`boxImport` works like an import: it loads a box once, keeps it in a registry and returns
+it, and boxes import the boxes they depend on themselves. You pick the name you bind it
+to. Apart from the registry functions (`boxImport`, `boxGet`, ...), skillbox adds hardly
+any global names, and `test_all.il` checks that no box function leaks one.
 
 ## Use
 
@@ -57,7 +72,7 @@ layers drawable, a 0.0005 manufacturing grid and two or three masks on METAL1/ME
 on a real PDK, copy `test/site.conf.example` to `test/site.conf` and set `CDSLIB` and
 `VTEST_TECHLIB`.
 
-## Writing a box
+## Writing your own box
 
 `<Name>/box.ils` builds one object, fills it with functions and registers it:
 
