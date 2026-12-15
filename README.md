@@ -17,7 +17,7 @@ short, plain names (`Layout->createPin`, `List->filter`) without clashing with a
 `boxImport` works like an import: it loads a box once, keeps it in a registry and returns
 it, and boxes import the boxes they depend on themselves. You pick the name you bind it
 to. Apart from the registry functions (`boxImport`, `boxGet`, ...), skillbox adds hardly
-any global names, and `test_all.il` checks that no box function leaks one.
+any global names.
 
 ## Use
 
@@ -52,25 +52,15 @@ Registry (`skillbox.ils`): `boxImport(name [?reload t])`, `boxGet(name)`,
 
 ## Tests
 
-```bash
-test/bin/vtest.sh                  # all boxes, headless: PASS/FAIL/SKIP summary
-test/bin/vtest.sh path/to/x.il     # another test script
-test/bin/vrun.sh -k -l x.log x.il  # any SKILL script in a clean headless Virtuoso, exit 0/1
+Each box with unit tests has a `<Box>/test.ils` (List, Math, Bbox). Load one after
+`skillbox.ils`, in the CIW or a script; a failing check raises an error:
+
+```skill
+load("/path/to/skillbox/List/test.ils")
 ```
 
-`virtuoso` must be in `PATH` (or put the `export` lines that set it up in a plain-bash
-`.envrc` in the repo root; it is not tracked).
-
-`test_all.il` loads every box, runs the unit tests (`<Box>/test.ils`), checks that no box
-function leaks a global variable, and exercises Layout, SnapGrid and Mpt on a scratch
-library. `vrun.sh` runs without any `.cdsinit` or `.cdsenv`, in an empty temporary folder,
-so your own setup never affects a result.
-
-No PDK needed: the tech library is **mockPDK**, built once into `test/run/` by
-`test/bin/mockpdk.sh` from a copy of Virtuoso's sample techfile (`sample2007.tf`), with all
-layers drawable, a 0.0005 manufacturing grid and two or three masks on METAL1/METAL2. To test
-on a real PDK, copy `test/site.conf.example` to `test/site.conf` and set `CDSLIB` and
-`VTEST_TECHLIB`.
+The other boxes (Layout, SnapGrid, Mpt) work on cellviews and techfiles, and are tested
+against a real or fake PDK outside this repo.
 
 ## Writing your own box
 
@@ -103,8 +93,7 @@ boxRegister("Foo" Foo)
 ```
 
 - **Wrap every function body in `let(...)`** and declare each variable it sets: an
-  undeclared variable set inside a lambda becomes a global. `test_all.il` catches such leaks
-  (step 3): add the names of new local variables to its sentinel list.
+  undeclared variable set inside a lambda becomes a global.
 - Give every function a doc header (purpose, arguments with types, return value).
-- Unit tests go in `<Name>/test.ils`; add the box to `test_all.il`.
+- Unit tests go in `<Name>/test.ils`.
 - Keep boxes PDK-independent: no layer names, grids or rules of a particular technology.

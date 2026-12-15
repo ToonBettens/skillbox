@@ -1,7 +1,3 @@
-# test runtime (local)
-test/run/
-test/logs/
-test/site.conf
 # Virtuoso logs
 CDS.log*
 *.cdslck
